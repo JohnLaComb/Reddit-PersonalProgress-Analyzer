@@ -66,6 +66,15 @@
             <button id="btn-toggle-key" type="button" class="btn btn-secondary btn-sm">Show</button>
             <button id="btn-clear-key" type="button" class="btn btn-ghost btn-sm">Clear</button>
           </div>
+          <div class="helper-callout mt-sm">
+            <strong>How to get a free Google AI API key:</strong>
+            <ul>
+              <li><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Open Google AI Studio</a> and sign in with your Google account.</li>
+              <li>Select <strong>Get API key</strong>, create or choose a project, then copy the key.</li>
+              <li>Paste it above. The key is kept in this tab's session storage.</li>
+            </ul>
+            <p>Free access, available models, and quotas depend on Google's current terms and your region.</p>
+          </div>
         </div>
 
         <div class="field">
@@ -81,19 +90,10 @@
       </div>
 
       <div class="grid-3 mt-sm">
-        <div class="field field-span-2 checkbox-row-wrap">
-          <label class="checkbox-label" for="upgrade-writer-toggle">
-            <input id="upgrade-writer-toggle" type="checkbox" checked />
-            <span>
-              Use the Elite model waterfall for <strong>Pass-2 Deep-Dive</strong> &amp; <strong>Final Narrative Writer</strong>
-            </span>
-          </label>
-        </div>
-
         <div class="inline-pair">
           <div class="field">
-            <label for="batch-size-input">Batch Size (15–20)</label>
-            <input id="batch-size-input" type="number" min="5" max="25" value="18" />
+            <label for="batch-size-input">Batch Size (10–20)</label>
+            <input id="batch-size-input" type="number" min="10" max="20" value="15" />
           </div>
           <div class="field">
             <label for="rpm-limit-input">RPM Limit</label>
@@ -257,7 +257,7 @@
           <input
             id="domain-context-input"
             type="text"
-            placeholder="e.g. r/chess rapid improvement, r/C25K running progression, r/dreamingspanish"
+            placeholder="e.g. r/chess rapid improvement, r/C25K running progression"
           />
         </div>
 
@@ -269,7 +269,7 @@
           <input
             id="tier-breakpoints-input"
             type="text"
-            placeholder="Auto — or enter comma-separated cutoffs, e.g. 150, 600, 1500"
+            placeholder="Auto — or enter comma-separated cutoffs, e.g. 500, 1000, 1500"
           />
         </div>
       </div>
@@ -278,7 +278,6 @@
         <span class="muted-text">Quick schema presets (optional):</span>
         <button type="button" class="btn btn-ghost btn-xs" data-preset="chess">r/chess Preset</button>
         <button type="button" class="btn btn-ghost btn-xs" data-preset="fitness">r/C25K Running Preset</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-preset="language">Language Immersion Preset</button>
         <button type="button" class="btn btn-ghost btn-xs" data-preset="clear">Clear All</button>
       </div>
 
@@ -290,6 +289,7 @@
         <span>Description / Unit (for Gemini)</span>
         <span></span>
       </div>
+      <p class="muted-text">The primary radio selects the metric used for tiers and automatic top-10 ranking. Every other metric is still extracted as secondary context.</p>
       <div id="metrics-list" class="metrics-list"></div>
 
       <div class="divider"></div>
@@ -303,20 +303,28 @@
           </p>
           <div class="radio-group mt-sm">
             <label class="radio-label">
-              <input type="radio" name="elite-mode" value="auto_top10" checked />
-              <span><strong>Auto (Top 10% of unique authors)</strong> using Primary Progress Metric</span>
+              <input type="radio" name="elite-mode" value="custom_rule" checked />
+              <span><strong>Custom Rule</strong></span>
             </label>
             <label class="radio-label">
-              <input type="radio" name="elite-mode" value="custom_rule" />
-              <span><strong>Custom Rule</strong></span>
+              <input type="radio" name="elite-mode" value="auto_top10" />
+              <span><strong>Auto (Top 10% of unique authors)</strong> using Primary Progress Metric</span>
             </label>
           </div>
         </div>
 
         <div id="custom-rule-builder" class="custom-rule-box disabled-box">
           <div class="field">
-            <label for="elite-rule-metric">Metric</label>
-            <select id="elite-rule-metric" disabled></select>
+            <label for="elite-rule-metric">Metric Name</label>
+            <input
+              id="elite-rule-metric"
+              type="text"
+              list="elite-rule-metric-options"
+              placeholder="Type a metric name, e.g. end_elo"
+              disabled
+            />
+            <datalist id="elite-rule-metric-options"></datalist>
+            <span class="label-note">Choose a suggestion or enter a new name; new metrics default to numeric and can be edited above.</span>
           </div>
           <div class="field">
             <label for="elite-rule-op">Operator</label>
@@ -399,8 +407,22 @@
           <button id="btn-copy-report" type="button" class="btn btn-secondary btn-sm" disabled>Copy Text</button>
           <button id="btn-download-txt" type="button" class="btn btn-primary btn-sm" disabled>Download Report (.txt)</button>
           <button id="btn-download-md" type="button" class="btn btn-secondary btn-sm" disabled>Download (.md)</button>
-          <button id="btn-download-csv" type="button" class="btn btn-secondary btn-sm" disabled>Download Raw Dataset (.csv)</button>
+          <button id="btn-download-csv" type="button" class="btn btn-secondary btn-sm" disabled>Download Checkpoint CSV</button>
+          <button id="btn-import-csv" type="button" class="btn btn-secondary btn-sm">Import Checkpoint CSV</button>
+          <input id="csv-import-input" type="file" accept=".csv,text/csv" hidden />
         </div>
+      </div>
+
+      <p class="muted-text mt-sm">Checkpoint CSVs include the post text and completed extraction batches, so they can be imported later to resume.</p>
+
+      <div class="field mt-sm">
+        <label for="report-style-select">Report Style</label>
+        <select id="report-style-select">
+          <option value="journalistic" selected>Data-Journalistic (Current)</option>
+          <option value="community-deep-dive">Community Deep-Dive (TL;DR and themed findings)</option>
+          <option value="executive-brief">Executive Data Brief (concise and data-first)</option>
+        </select>
+        <span class="label-note">Choose the structure and tone for the generated report.</span>
       </div>
 
       <div class="output-tabs" role="tablist">

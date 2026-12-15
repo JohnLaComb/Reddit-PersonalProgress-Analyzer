@@ -157,12 +157,117 @@
       ? 'gemini-4-neon'
       : (config?.extractionModel || 'gemini-3.5-flash-lite');
 
+    const reportStyles = {
+      journalistic: {
+        system: [
+          'You are a sharp, engaging data journalist and UX researcher writing in the style of The Pudding or FiveThirtyEight.',
+          'Your prose is engaging, clear, conversational, and analytical. You NEVER use Reddit slang ("TL;DR", "left on read", "Every week on r/...").',
+          'You NEVER expose raw schema field names or operators like `daily_study_minutes >= 1500` in prose; always translate them naturally (e.g., "1,500+ rapid rating" or "daily study sessions exceeding 1,500 minutes").',
+          'Target an overall length of ~800 to 1,200 words. Make every paragraph earn its place without redundant restatements of identical numbers in both prose and bullets.',
+          'Strictly deduplicate quotes: no quote may ever be used more than once in the report.'
+        ],
+        blueprint: [
+          'Use EXACTLY these 10 section headers, formatted as Markdown level-2 headers:',
+          '',
+          '## 1. Executive Summary',
+          '(Provide 3–4 punchy bullet points followed by a concise 1-sentence corpus overview).',
+          '',
+          '## 2. Methodology & Corpus Attrition',
+          '(Provide a compact breakdown of scanned vs. valid reports, date span, unique authors, and upfront sample-size caveats).',
+          '',
+          '## 3. Sentiment & Survivor Bias',
+          '(Analyze sentiment patterns across tiers and compare all reports vs repeat authors).',
+          '',
+          '## 4. What Drives Progress vs. Friction Across Tiers',
+          '(Include a clean Markdown table comparing progress drivers across tiers. Collapse or omit empty tiers rather than repeating "No data available").',
+          '',
+          '## 5. Training Stacks & Methods',
+          '(Examine primary methods, supplemental tools, and associations with success).',
+          '',
+          '## 6. Progression Timelines & Pacing',
+          '(Break down duration, milestones, and longitudinal pacing).',
+          '',
+          '## 7. Plateaus, Burnout & Recovery',
+          '(Analyze stall reports, burnout triggers, and recovery pathways).',
+          '',
+          '## 8. High-Performer Deep-Dive',
+          '(Analyze the elite cohort, remaining struggles, advice, and regrets with strictly deduplicated verbatim quotes).',
+          '',
+          '## 9. Engagement vs. Sentiment',
+          '(Provide an analytical look at upvote correlation with sentiment, avoiding cheesy jokes).',
+          '',
+          '## 10. Methodological Limitations',
+          '(List key methodological limitations and data self-selection caveats).'
+        ]
+      },
+      'community-deep-dive': {
+        system: [
+          'Write an accessible, transparent, long-form community research post with an original voice; do not imitate any specific post or writer.',
+          'Start with the broad question the analysis can answer, explain the dataset and methods plainly, then give a TL;DR before exploring themes and the high-progress cohort.',
+          'Target ~900 to 1,300 words. Use reader-friendly headings, concise paragraphs, and tables where they make comparisons easier.',
+          'Explain associations without implying causation, and make clear when the available data cannot answer a question.'
+        ],
+        blueprint: [
+          'Use these section headers in order. Omit a section only when the Stats Digest contains no relevant data:',
+          '',
+          '## The Question',
+          '(State the broad community question this analysis can and cannot address.)',
+          '',
+          '## How the Analysis Was Built',
+          '(Describe the corpus, screening, measures, and sample caveats using available figures.)',
+          '',
+          '## At a Glance',
+          '(Give a short TL;DR list of the strongest findings.)',
+          '',
+          '## What Changes Across Progress Tiers?',
+          '(Compare sentiment, methods, friction, and repeat-author patterns where available.)',
+          '',
+          '## What Helps—and What Gets in the Way?',
+          '(Summarize reported drivers, stalls, and recovery patterns.)',
+          '',
+          '## How Progress Unfolds Over Time',
+          '(Explain duration and pacing findings without implying that one caused another.)',
+          '',
+          '## A Closer Look at the Highest-Progress Cohort',
+          '(Cover reported outcomes, remaining difficulties, advice, and regrets.)',
+          '',
+          '## Bottom Line and Limitations',
+          '(Give a measured conclusion and clearly state self-selection, missing-data, and sample-size limits.)'
+        ]
+      },
+      'executive-brief': {
+        system: [
+          'Write a concise, data-first executive brief for a reader who needs the findings quickly.',
+          'Target ~500 to 700 words. Lead with the bottom line, then use short bullets and compact tables to show the evidence.',
+          'Prioritize effect sizes, comparison groups, and sample sizes when present. Do not add recommendations or causal claims unsupported by the data.'
+        ],
+        blueprint: [
+          'Use EXACTLY these six section headers in order:',
+          '',
+          '## Bottom Line',
+          '(State the central finding and its most important qualification.)',
+          '',
+          '## Key Findings',
+          '(Give 4–6 concise evidence-based bullets.)',
+          '',
+          '## Tier and Timeline Snapshot',
+          '(Use a compact table for the most informative tier, method, or pacing comparisons available.)',
+          '',
+          '## High-Progress Cohort',
+          '(Summarize reported outcomes and remaining difficulties; note the cohort size.)',
+          '',
+          '## Method',
+          '(Briefly report corpus size, date span, and how reports were selected, when available.)',
+          '',
+          '## Caveats',
+          '(List the most consequential limitations and avoid implying causation.)'
+        ]
+      }
+    };
+
+    const selectedStyle = reportStyles[config?.reportStyle] || reportStyles.journalistic;
     const systemPrompt = [
-      'You are a sharp, engaging data journalist and UX researcher writing in the style of The Pudding or FiveThirtyEight.',
-      'Your prose is engaging, clear, conversational, and analytical. You NEVER use Reddit slang ("TL;DR", "left on read", "Every week on r/...").',
-      'You NEVER expose raw schema field names or operators like `daily_study_minutes >= 1500` in prose; always translate them naturally (e.g., "1,500+ rapid rating" or "daily study sessions exceeding 1,500 minutes").',
-      'Target an overall length of ~800 to 1,200 words. Make every paragraph earn its place without redundant restatements of identical numbers in both prose and bullets.',
-      'Strictly deduplicate quotes: no quote may ever be used more than once in the report.',
+      ...selectedStyle.system,
       '',
       'STRICT GROUNDING RULES (NON-NEGOTIABLE):',
       '1. NEVER invent, guess, extrapolate, or alter any number, percentage, median, average, count, date range, or quote.',
@@ -172,39 +277,7 @@
       '5. Output clean, publication-ready Markdown with crisp Markdown pipe tables (| Col | Col |).'
     ].join('\n');
 
-    const structureBlueprint = [
-      'You must structure your report using EXACTLY these 10 section headers, formatted as Markdown level-2 headers (e.g., ## 1. Executive Summary):',
-      '',
-      '## 1. Executive Summary',
-      '(Provide 3–4 punchy bullet points followed by a concise 1-sentence corpus overview).',
-      '',
-      '## 2. Methodology & Corpus Attrition',
-      '(Provide a compact breakdown of scanned vs. valid reports, date span, unique authors, and upfront sample-size caveats).',
-      '',
-      '## 3. Sentiment & Survivor Bias',
-      '(Analyze sentiment patterns across tiers and compare all reports vs repeat authors).',
-      '',
-      '## 4. What Drives Progress vs. Friction Across Tiers',
-      '(Include a clean Markdown table comparing progress drivers across tiers. Collapse or omit empty tiers rather than repeating "No data available").',
-      '',
-      '## 5. Training Stacks & Methods',
-      '(Examine primary methods, supplemental tools, and associations with success).',
-      '',
-      '## 6. Progression Timelines & Pacing',
-      '(Break down duration, milestones, and longitudinal pacing).',
-      '',
-      '## 7. Plateaus, Burnout & Recovery',
-      '(Analyze stall reports, burnout triggers, and recovery pathways).',
-      '',
-      '## 8. High-Performer Deep-Dive',
-      '(Analyze the elite cohort, remaining struggles, advice, and regrets with strictly deduplicated verbatim quotes).',
-      '',
-      '## 9. Engagement vs. Sentiment',
-      '(Provide an analytical look at upvote correlation with sentiment, avoiding cheesy jokes).',
-      '',
-      '## 10. Methodological Limitations',
-      '(List key methodological limitations and data self-selection caveats).'
-    ].join('\n');
+    const structureBlueprint = selectedStyle.blueprint.join('\n');
 
     const userPrompt = [
       structureBlueprint,

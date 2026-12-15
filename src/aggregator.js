@@ -167,7 +167,7 @@
     }
 
     const authorLatestList = Array.from(latestByAuthor.values());
-    const mode = config?.eliteMode || 'auto_top10';
+    const mode = config?.eliteMode || 'custom_rule';
     const metrics = Array.isArray(config?.metrics) ? config.metrics : [];
 
     if (mode === 'custom_rule' && config?.eliteRule?.metric && config?.eliteRule?.value !== '') {
@@ -894,7 +894,14 @@
     return s;
   }
 
-  function buildCsvExport({ posts = [], pass1Map = new Map(), pass2Map = new Map(), eliteAuthorSet = new Set(), config = {} }) {
+  function buildCsvExport({
+    posts = [],
+    pass1Map = new Map(),
+    pass2Map = new Map(),
+    eliteAuthorSet = new Set(),
+    config = {},
+    checkpointMetadata = {}
+  }) {
     const customMetrics = (config?.metrics || []).filter((m) => m && m.name);
     const headers = [
       'post_id',
@@ -924,10 +931,20 @@
       'elite_remaining_struggles',
       'elite_advice_given',
       'elite_regrets_mentioned',
-      'notable_quote'
+      'notable_quote',
+      'threadbench_record_type',
+      'threadbench_record_json'
     ];
 
     const lines = [headers.join(',')];
+    const manifestRow = new Array(headers.length).fill('');
+    manifestRow[headers.length - 2] = 'manifest';
+    manifestRow[headers.length - 1] = JSON.stringify({
+      format: 'threadbench-checkpoint-csv',
+      version: 1,
+      metadata: checkpointMetadata
+    });
+    lines.push(manifestRow.map(sanitizeCsvCell).join(','));
 
     for (const post of posts) {
       const p1 = pass1Map.get(post.post_id) || {};
@@ -962,13 +979,142 @@
         p2.remaining_struggles || [],
         p2.advice_given || [],
         p2.regrets_mentioned || [],
-        p1.notable_quote ?? ''
+        p1.notable_quote ?? '',
+        'post',
+        JSON.stringify({
+          post,
+          pass1: Object.keys(p1).length > 0 ? p1 : null,
+          pass2: Object.keys(p2).length > 0 ? p2 : null
+        })
       ];
 
       lines.push(row.map(sanitizeCsvCell).join(','));
     }
 
     return lines.join('\r\n');
+  }
+
+  function parseCsvTable(csvText) {
+    const text = String(csvText || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (inQuotes) {
+        if (char === '"') {
+          if (text[i + 1] === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += char;
+        }
+      } else if (char === '"' && field.length === 0) {
+        inQuotes = true;
+      } else if (char === ',') {
+        row.push(field);
+        field = '';
+      } else if (char === '\r' || char === '\n') {
+        row.push(field);
+        if (row.some((cell) => cell !== '')) rows.push(row);
+        row = [];
+        field = '';
+        if (char === '\r' && text[i + 1] === '\n') i++;
+      } else {
+        field += char;
+      }
+    }
+
+    if (inQuotes) {
+      throw new Error('CSV checkpoint contains an unterminated quoted field.');
+    }
+    row.push(field);
+    if (row.some((cell) => cell !== '')) rows.push(row);
+    return rows;
+  }
+
+  function parseCheckpointCsv(csvText) {
+    const rows = parseCsvTable(csvText);
+    if (rows.length < 2) {
+      throw new Error('CSV is empty or missing checkpoint rows.');
+    }
+
+    const headers = rows[0].map((header) => header.trim());
+    const typeIndex = headers.indexOf('threadbench_record_type');
+    const jsonIndex = headers.indexOf('threadbench_record_json');
+    if (typeIndex < 0 || jsonIndex < 0) {
+      throw new Error('This CSV does not contain resumable checkpoint data. Export a fresh dataset CSV from ThreadBench first.');
+    }
+
+    let manifest = null;
+    const records = [];
+    const seenPostIds = new Set();
+    for (let rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+      const row = rows[rowIndex];
+      const recordType = row[typeIndex] || '';
+      const recordJson = row[jsonIndex] || '';
+      if (!recordType && !recordJson) continue;
+
+      let parsed;
+      try {
+        parsed = JSON.parse(recordJson);
+      } catch (err) {
+        throw new Error(`Invalid checkpoint JSON on CSV row ${rowIndex + 1}: ${err.message}`);
+      }
+
+      if (recordType === 'manifest') {
+        if (manifest) throw new Error('CSV checkpoint contains more than one manifest row.');
+        manifest = parsed;
+        continue;
+      }
+      if (recordType !== 'post') {
+        throw new Error(`Unknown checkpoint row type "${recordType}" on CSV row ${rowIndex + 1}.`);
+      }
+      if (!parsed?.post || !parsed.post.post_id) {
+        throw new Error(`Checkpoint row ${rowIndex + 1} is missing its post data.`);
+      }
+
+      const postId = String(parsed.post.post_id);
+      if (seenPostIds.has(postId)) {
+        throw new Error(`Checkpoint CSV contains duplicate post ID "${postId}".`);
+      }
+      if (parsed.pass1 && String(parsed.pass1.post_id) !== postId) {
+        throw new Error(`Pass-1 data does not match post ID "${postId}".`);
+      }
+      if (parsed.pass2 && String(parsed.pass2.post_id) !== postId) {
+        throw new Error(`Pass-2 data does not match post ID "${postId}".`);
+      }
+
+      seenPostIds.add(postId);
+      records.push({
+        post: { ...parsed.post, post_id: postId },
+        pass1: parsed.pass1 || null,
+        pass2: parsed.pass2 || null
+      });
+    }
+
+    if (!manifest || manifest.format !== 'threadbench-checkpoint-csv' || manifest.version !== 1) {
+      throw new Error('CSV checkpoint manifest is missing or uses an unsupported format version.');
+    }
+    if (!manifest.metadata || !manifest.metadata.config) {
+      throw new Error('CSV checkpoint is missing its analysis configuration.');
+    }
+    if (records.length === 0) {
+      throw new Error('CSV checkpoint contains no Reddit posts.');
+    }
+
+    return {
+      metadata: manifest.metadata || {},
+      records,
+      posts: records.map((record) => record.post),
+      pass1: records.filter((record) => record.pass1).map((record) => record.pass1),
+      pass2: records.filter((record) => record.pass2).map((record) => record.pass2)
+    };
   }
 
   ThreadBench.Aggregator = {
@@ -979,6 +1125,7 @@
     isolateEliteCohort,
     buildTierSpec,
     computeStatsDigest,
-    buildCsvExport
+    buildCsvExport,
+    parseCheckpointCsv
   };
 })(window);

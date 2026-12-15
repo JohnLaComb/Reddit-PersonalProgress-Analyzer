@@ -30,18 +30,6 @@
         { name: 'weekly_miles', type: 'number', direction: 'higher_is_better', description: 'Weekly running mileage (mpw)', isPrimary: false },
         { name: 'strength_training', type: 'boolean', direction: 'neutral', description: 'Includes strength/weights work', isPrimary: false }
       ]
-    },
-    language: {
-      domain: 'Language immersion / comprehensible input',
-      breakpoints: '150, 600, 1000, 1500',
-      eliteMode: 'custom_rule',
-      eliteRule: { metric: 'logged_hours', op: '>=', value: '1500' },
-      metrics: [
-        { name: 'logged_hours', type: 'number', direction: 'higher_is_better', description: 'Total input/study hours logged', isPrimary: true },
-        { name: 'daily_hours', type: 'number', direction: 'higher_is_better', description: 'Average daily hours', isPrimary: false },
-        { name: 'prior_experience', type: 'string', direction: 'neutral', description: 'none, some, or extensive', isPrimary: false },
-        { name: 'is_purist', type: 'boolean', direction: 'neutral', description: 'Self-described purist approach', isPrimary: false }
-      ]
     }
   };
 
@@ -129,6 +117,10 @@
     dom.batchLog.scrollTop = dom.batchLog.scrollHeight;
   }
 
+  function logGeminiTelemetry(msg, level = 'info') {
+    logMessage(msg, /^Batch truncated \(/.test(String(msg)) ? 'warn' : level);
+  }
+
   function setPipelineStage(text, pillClass = 'pill-muted') {
     dom.pipelineStagePill.textContent = text;
     dom.pipelineStagePill.className = `pill ${pillClass}`;
@@ -152,7 +144,6 @@
     dom.btnClearKey = $('btn-clear-key');
     dom.apiStatusPill = $('api-status-pill');
     dom.modelSelect = $('model-select');
-    dom.upgradeWriterToggle = $('upgrade-writer-toggle');
     dom.batchSizeInput = $('batch-size-input');
     dom.rpmLimitInput = $('rpm-limit-input');
 
@@ -189,6 +180,7 @@
 
     dom.customRuleBuilder = $('custom-rule-builder');
     dom.eliteRuleMetric = $('elite-rule-metric');
+    dom.eliteRuleMetricOptions = $('elite-rule-metric-options');
     dom.eliteRuleOp = $('elite-rule-op');
     dom.eliteRuleValue = $('elite-rule-value');
 
@@ -207,9 +199,12 @@
     dom.btnDownloadTxt = $('btn-download-txt');
     dom.btnDownloadMd = $('btn-download-md');
     dom.btnDownloadCsv = $('btn-download-csv');
+    dom.btnImportCsv = $('btn-import-csv');
+    dom.csvImportInput = $('csv-import-input');
     dom.chartsGrid = $('charts-grid');
     dom.renderedReport = $('rendered-report');
     dom.plaintextReport = $('plaintext-report');
+    dom.reportStyleSelect = $('report-style-select');
 
     dom.runsModal = $('runs-modal');
     dom.runsList = $('runs-list');
@@ -297,7 +292,7 @@
       persistConfigToActiveRun();
     });
 
-    [dom.upgradeWriterToggle, dom.batchSizeInput, dom.rpmLimitInput].forEach((el) => {
+    [dom.batchSizeInput, dom.rpmLimitInput, dom.reportStyleSelect].forEach((el) => {
       el.addEventListener('change', persistConfigToActiveRun);
     });
   }
@@ -306,7 +301,7 @@
 
   function getEliteMode() {
     const checked = document.querySelector('input[name="elite-mode"]:checked');
-    return checked ? checked.value : 'auto_top10';
+    return checked ? checked.value : 'custom_rule';
   }
 
   function setEliteMode(mode) {
@@ -325,14 +320,11 @@
 
   function syncEliteMetricDropdown(preferredValue) {
     const prev = preferredValue || dom.eliteRuleMetric.value;
-    dom.eliteRuleMetric.innerHTML = '';
+    dom.eliteRuleMetricOptions.innerHTML = '';
 
     const validMetrics = state.metrics.filter((m) => sanitizeMetricName(m.name));
     if (validMetrics.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '(add a metric first)';
-      dom.eliteRuleMetric.appendChild(opt);
+      dom.eliteRuleMetric.value = '';
       return;
     }
 
@@ -340,8 +332,8 @@
       const cleanName = sanitizeMetricName(m.name);
       const opt = document.createElement('option');
       opt.value = cleanName;
-      opt.textContent = `${cleanName} (${m.type})`;
-      dom.eliteRuleMetric.appendChild(opt);
+      opt.label = `${cleanName} (${m.type})`;
+      dom.eliteRuleMetricOptions.appendChild(opt);
     }
 
     if (prev && validMetrics.some((m) => sanitizeMetricName(m.name) === prev)) {
@@ -350,6 +342,30 @@
       const primary = validMetrics.find((m) => m.isPrimary) || validMetrics[0];
       dom.eliteRuleMetric.value = sanitizeMetricName(primary.name);
     }
+  }
+
+  function addTypedEliteRuleMetric() {
+    const name = sanitizeMetricName(dom.eliteRuleMetric.value);
+    if (!name) {
+      dom.eliteRuleMetric.value = '';
+      return;
+    }
+
+    dom.eliteRuleMetric.value = name;
+    const exists = state.metrics.some((metric) => sanitizeMetricName(metric.name) === name);
+    if (!exists) {
+      state.metrics.push({
+        name,
+        type: 'number',
+        direction: 'higher_is_better',
+        description: 'Custom numeric metric for the Elite cohort cutoff.',
+        isPrimary: state.metrics.length === 0
+      });
+      renderMetricsBuilder();
+      logMessage(`Added "${name}" as a numeric extraction metric for the Elite cutoff.`, 'info');
+    }
+
+    persistConfigToActiveRun();
   }
 
   function renderMetricsBuilder() {
@@ -446,7 +462,7 @@
       state.metrics = [];
       dom.domainContextInput.value = '';
       dom.tierBreakpointsInput.value = '';
-      setEliteMode('auto_top10');
+      setEliteMode('custom_rule');
       renderMetricsBuilder();
       persistConfigToActiveRun();
       logMessage('Cleared custom schema metrics.', 'info');
@@ -494,9 +510,9 @@
       },
       extractionModel: dom.modelSelect.value || 'auto_waterfall',
       manualModelOverride: Boolean(dom.modelSelect.value && dom.modelSelect.value !== 'auto_waterfall'),
-      upgradeWriterToNeon: dom.upgradeWriterToggle.checked,
-      batchSize: Math.max(5, Math.min(25, Number(dom.batchSizeInput.value) || 18)),
+      batchSize: Math.max(10, Math.min(20, Number(dom.batchSizeInput.value) || 15)),
       rpmLimit: Math.max(1, Math.min(120, Number(dom.rpmLimitInput.value) || 15)),
+      reportStyle: dom.reportStyleSelect.value || 'journalistic',
       bypassStage1: dom.bypassStage1Toggle.checked
     };
   }
@@ -508,7 +524,7 @@
     state.metrics = Array.isArray(cfg.metrics) ? cfg.metrics.map((m) => ({ ...m })) : [];
     renderMetricsBuilder();
 
-    setEliteMode(cfg.eliteMode || 'auto_top10');
+    setEliteMode(cfg.eliteMode || 'custom_rule');
     if (cfg.eliteRule) {
       syncEliteMetricDropdown(cfg.eliteRule.metric);
       dom.eliteRuleOp.value = cfg.eliteRule.op || '>=';
@@ -519,8 +535,11 @@
       dom.modelSelect.value = cfg.extractionModel === 'gemini-4-neon' ? 'auto_waterfall' : cfg.extractionModel;
       if (!dom.modelSelect.value) dom.modelSelect.value = 'auto_waterfall';
     }
-    dom.upgradeWriterToggle.checked = cfg.upgradeWriterToNeon !== false;
-    if (cfg.batchSize) dom.batchSizeInput.value = cfg.batchSize;
+    const styleExists = Array.from(dom.reportStyleSelect.options).some((option) => option.value === cfg.reportStyle);
+    dom.reportStyleSelect.value = styleExists ? cfg.reportStyle : 'journalistic';
+    if (cfg.batchSize) {
+      dom.batchSizeInput.value = Math.max(10, Math.min(20, Number(cfg.batchSize) || 15));
+    }
     if (cfg.rpmLimit) dom.rpmLimitInput.value = cfg.rpmLimit;
     dom.bypassStage1Toggle.checked = Boolean(cfg.bypassStage1);
   }
@@ -540,6 +559,8 @@
       renderMetricsBuilder();
       persistConfigToActiveRun();
     });
+
+    dom.eliteRuleMetric.addEventListener('blur', addTypedEliteRuleMetric);
 
     document.querySelectorAll('[data-preset]').forEach((btn) => {
       btn.addEventListener('click', () => applyPreset(btn.getAttribute('data-preset')));
@@ -1061,6 +1082,7 @@
       return;
     }
 
+    ThreadBench.Gemini.resetOutageRecovery();
     const selectedModel = dom.modelSelect.value || 'auto_waterfall';
     const modelChain = ThreadBench.Gemini.resolveModelChain({
       extractionModel: selectedModel,
@@ -1137,6 +1159,7 @@
       return;
     }
 
+    ThreadBench.Gemini.resetOutageRecovery();
     state.pipelineRunning = true;
     state.pipelineAbortController = new AbortController();
     const signal = state.pipelineAbortController.signal;
@@ -1178,6 +1201,7 @@
       state.pass1Map = new Map(savedP1.map((r) => [r.post_id, r]));
       const savedP2 = await ThreadBench.Storage.getExtractions(state.activeRunId, 'pass2');
       state.pass2Map = new Map(savedP2.map((r) => [r.post_id, r]));
+      dom.btnDownloadCsv.disabled = state.pass1Map.size === 0;
 
       // ---- PASS 1: Batched Extraction ----
       setPipelineStage('Pass 1: Extracting', 'pill-active');
@@ -1195,8 +1219,10 @@
         config,
         apiKey,
         signal,
-        onLog: logMessage,
+        onLog: logGeminiTelemetry,
         onBatchDone: async (info) => {
+          state.pass1Map = new Map(info.resultsMap);
+          dom.btnDownloadCsv.disabled = state.pass1Map.size === 0;
           const pct = (info.completedCount / Math.max(1, info.totalPosts)) * 65;
           setPipelineProgress(
             pct,
@@ -1228,17 +1254,8 @@
 
       if (eliteInfo.elitePosts.length > 0) {
         setPipelineStage('Pass 2: Elite Deep-Dive', 'pill-active');
-        const pass2Model = config.upgradeWriterToNeon
-          ? 'Elite Auto-Waterfall'
-          : modelSelectionLabel(config.extractionModel === 'auto_waterfall' ? 'gemini-3.5-flash-lite' : config.extractionModel);
-        const pass2Config = config.upgradeWriterToNeon
-          ? { ...config, manualModelOverride: false, useEliteWaterfall: true }
-          : {
-            ...config,
-            extractionModel: config.extractionModel === 'auto_waterfall' ? 'gemini-3.5-flash-lite' : config.extractionModel,
-            manualModelOverride: true,
-            useEliteWaterfall: false
-          };
+        const pass2Model = 'Elite Auto-Waterfall';
+        const pass2Config = { ...config, manualModelOverride: false, useEliteWaterfall: true };
         const pass2TotalBatches = Math.ceil(eliteInfo.elitePosts.length / Math.min(20, config.batchSize));
         state.activeRunRecord.status = 'pass2_running';
         state.activeRunRecord.eliteCount = eliteInfo.elitePosts.length;
@@ -1257,7 +1274,7 @@
           config: pass2Config,
           apiKey,
           signal,
-          onLog: logMessage,
+          onLog: logGeminiTelemetry,
           onBatchDone: async (info) => {
             const pct = 65 + (info.completedCount / Math.max(1, info.totalPosts)) * 15;
             setPipelineProgress(pct, `Pass 2 Elite Deep-Dive: ${info.completedCount}/${info.totalPosts} elite authors`);
@@ -1306,12 +1323,8 @@
 
       // ---- PASS 5: Narrative Writer ----
       setPipelineStage('Writing Report', 'pill-active');
-      const writerModel = config.upgradeWriterToNeon
-        ? 'Elite Auto-Waterfall'
-        : modelSelectionLabel(config.extractionModel === 'auto_waterfall' ? 'gemini-3.5-flash-lite' : config.extractionModel);
-      const reportConfig = !config.upgradeWriterToNeon && config.extractionModel === 'auto_waterfall'
-        ? { ...config, extractionModel: 'gemini-3.5-flash-lite' }
-        : config;
+      const writerModel = 'Elite Auto-Waterfall';
+      const reportConfig = { ...config, upgradeWriterToNeon: true };
       setPipelineProgress(94, `Generating narrative report via ${writerModel}…`);
       logMessage(`Generating community meta-analysis narrative via ${writerModel}…`, 'info');
 
@@ -1346,6 +1359,14 @@
         setPipelineStage('Paused (Saved)', 'pill-warn');
         logMessage('Pipeline paused cleanly. Completed batches are saved in IndexedDB — click Run or Resume Previous Run to continue.', 'warn');
       } else {
+        if (err instanceof ThreadBench.Gemini.ModelQuotaError && state.activeRunRecord) {
+          state.activeRunRecord.status = 'paused';
+          try {
+            await ThreadBench.Storage.saveRun(state.activeRunRecord);
+          } catch (saveErr) {
+            logMessage(`Could not save paused checkpoint status: ${saveErr?.message || saveErr}`, 'err');
+          }
+        }
         setPipelineStage('Error', 'pill-warn');
         logMessage(`Pipeline error: ${err?.message || err}`, 'err');
       }
@@ -1524,6 +1545,86 @@
     return raw || 'threadbench';
   }
 
+  async function importCheckpointCsv(file) {
+    if (state.pipelineRunning || state.parseAbortController) {
+      throw new Error('Wait for or pause the active pipeline/file parse before importing a checkpoint.');
+    }
+
+    const checkpoint = ThreadBench.Aggregator.parseCheckpointCsv(await file.text());
+    const metadata = checkpoint.metadata;
+    const importedConfig = metadata.config;
+    restoreConfigToUI(importedConfig);
+    const config = collectCurrentConfig();
+    const runId = ThreadBench.Storage.createRunId('tb_import');
+    const parseStats = metadata.parseStats || {};
+    const batchSize = config.batchSize;
+    const pass1Map = new Map(checkpoint.pass1.map((record) => [String(record.post_id), record]));
+    const pass2Map = new Map(checkpoint.pass2.map((record) => [String(record.post_id), record]));
+    const pass1TotalBatches = Math.ceil(checkpoint.posts.length / batchSize);
+    const pass2TotalBatches = Math.ceil((metadata.eliteCount || checkpoint.pass2.length) / batchSize);
+    const runRecord = {
+      runId,
+      fileName: metadata.fileName || file.name,
+      fileSize: Number(metadata.fileSize) || file.size,
+      fileFingerprint: '',
+      sourceType: 'reddit_checkpoint_csv',
+      importedFromCsv: true,
+      status: 'paused',
+      config,
+      parseStats,
+      pass1TotalBatches,
+      pass1CompletedBatches: Math.min(pass1TotalBatches, Math.ceil(pass1Map.size / batchSize)),
+      pass2TotalBatches,
+      pass2CompletedBatches: Math.min(pass2TotalBatches, Math.ceil(pass2Map.size / batchSize)),
+      eliteCount: Number(metadata.eliteCount) || pass2Map.size
+    };
+
+    await ThreadBench.Storage.replacePosts(runId, checkpoint.posts);
+    await ThreadBench.Storage.saveExtractions(runId, 'pass1', checkpoint.pass1);
+    await ThreadBench.Storage.saveExtractions(runId, 'pass2', checkpoint.pass2);
+    await ThreadBench.Storage.saveRun(runRecord);
+
+    state.activeRunId = runId;
+    state.activeRunRecord = runRecord;
+    state.currentFile = null;
+    state.posts = checkpoint.posts;
+    state.parseStats = parseStats;
+    state.pass1Map = pass1Map;
+    state.pass2Map = pass2Map;
+    state.taxonomy = null;
+    state.statsDigest = null;
+    state.finalReportText = '';
+    state.eliteInfo = ThreadBench.Aggregator.isolateEliteCohort(state.posts, state.pass1Map, config);
+
+    updateFunnelKPIs(parseStats);
+    updateSummaryLine(runRecord.fileName, runRecord.fileSize, parseStats);
+    renderPreviewTable();
+    dom.previewDrawer.open = true;
+    dom.fileInput.value = '';
+    dom.btnReparse.disabled = true;
+    dom.btnCancelParse.classList.add('hidden');
+    dom.parseProgressWrap.classList.add('hidden');
+    dom.fileFormatPill.textContent = `Checkpoint imported: ${checkpoint.posts.length.toLocaleString()} posts`;
+    dom.fileFormatPill.className = 'pill pill-ok';
+    dom.eliteMatchCount.textContent = formatNumber(state.eliteInfo.elitePosts.length);
+    dom.btnDownloadCsv.disabled = pass1Map.size === 0;
+    dom.btnCopyReport.disabled = true;
+    dom.btnDownloadTxt.disabled = true;
+    dom.btnDownloadMd.disabled = true;
+    dom.plaintextReport.value = '';
+    dom.renderedReport.innerHTML = '<div class="empty-report">Checkpoint imported. Run the pipeline to regenerate the report.</div>';
+    dom.chartsGrid.classList.add('hidden');
+    enablePostIngestButtons(checkpoint.posts.length > 0);
+    setPipelineProgress(0, 'Checkpoint imported — click Run to continue the analysis.');
+    setPipelineStage('Checkpoint Imported', 'pill-ok');
+    await refreshSavedRunsBadge();
+    logMessage(
+      `Imported checkpoint CSV with ${checkpoint.posts.length.toLocaleString()} posts, ` +
+      `${pass1Map.size.toLocaleString()} Pass-1 records, and ${pass2Map.size.toLocaleString()} Pass-2 records. Click Run to continue.`,
+      'ok'
+    );
+  }
+
   function initOutputAndExports() {
     document.querySelectorAll('[data-output-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1561,16 +1662,50 @@
       triggerDownload(`${getExportSlug()}_meta_analysis.md`, state.finalReportText, 'text/markdown;charset=utf-8');
     });
 
-    dom.btnDownloadCsv.addEventListener('click', () => {
-      if (state.pass1Map.size === 0) return;
-      const csv = ThreadBench.Aggregator.buildCsvExport({
-        posts: state.posts,
-        pass1Map: state.pass1Map,
-        pass2Map: state.pass2Map,
-        eliteAuthorSet: state.eliteInfo?.eliteAuthorSet || new Set(),
-        config: collectCurrentConfig()
-      });
-      triggerDownload(`${getExportSlug()}_dataset.csv`, '\uFEFF' + csv, 'text/csv;charset=utf-8');
+    dom.btnDownloadCsv.addEventListener('click', async () => {
+      try {
+        const [savedP1, savedP2] = state.activeRunId
+          ? await Promise.all([
+            ThreadBench.Storage.getExtractions(state.activeRunId, 'pass1'),
+            ThreadBench.Storage.getExtractions(state.activeRunId, 'pass2')
+          ])
+          : [Array.from(state.pass1Map.values()), Array.from(state.pass2Map.values())];
+        const pass1Map = new Map(savedP1.map((record) => [record.post_id, record]));
+        const pass2Map = new Map(savedP2.map((record) => [record.post_id, record]));
+        if (pass1Map.size === 0) return;
+
+        const config = collectCurrentConfig();
+        const csv = ThreadBench.Aggregator.buildCsvExport({
+          posts: state.posts,
+          pass1Map,
+          pass2Map,
+          eliteAuthorSet: state.eliteInfo?.eliteAuthorSet || new Set(),
+          config,
+          checkpointMetadata: {
+            fileName: state.activeRunRecord?.fileName || state.currentFile?.name || 'reddit_archive.jsonl',
+            fileSize: state.activeRunRecord?.fileSize || state.currentFile?.size || 0,
+            parseStats: state.parseStats || {},
+            config,
+            eliteCount: state.eliteInfo?.elitePosts?.length || state.activeRunRecord?.eliteCount || 0
+          }
+        });
+        triggerDownload(`${getExportSlug()}_dataset.csv`, '\uFEFF' + csv, 'text/csv;charset=utf-8');
+      } catch (err) {
+        logMessage(`Checkpoint CSV export failed: ${err?.message || err}`, 'err');
+      }
+    });
+
+    dom.btnImportCsv.addEventListener('click', () => dom.csvImportInput.click());
+    dom.csvImportInput.addEventListener('change', async () => {
+      const file = dom.csvImportInput.files?.[0];
+      if (!file) return;
+      try {
+        await importCheckpointCsv(file);
+      } catch (err) {
+        logMessage(`Checkpoint CSV import failed: ${err?.message || err}`, 'err');
+      } finally {
+        dom.csvImportInput.value = '';
+      }
     });
   }
 

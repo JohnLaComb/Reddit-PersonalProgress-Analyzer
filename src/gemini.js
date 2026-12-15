@@ -7,12 +7,20 @@
   const MAX_POST_CHARS = 3500;
   const AUTO_DETECT_SAMPLE_LIMIT = 50;
   const AUTO_DETECT_CHAR_LIMIT = 1500;
-  const MAX_RETRIES = 3;
+  const MAX_RETRIES = 2;
+  const OUTAGE_RETRY_DELAY_MS = 60 * 60 * 1000;
+  const MAX_OUTAGE_RECOVERY_CYCLES = 3;
+  const RECOVERY_STABILITY_MS = 2 * 60 * 1000;
 
   const BULK_WATERFALL = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'];
   const ELITE_WRITER_WATERFALL = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'];
 
   let lastDispatchMs = 0;
+  let outageRecovery = {
+    active: false,
+    failedCycles: 0,
+    recoveredAt: 0
+  };
 
   class BatchParseError extends Error {
     constructor(message) {
@@ -22,12 +30,46 @@
   }
 
   class ModelQuotaError extends Error {
-    constructor(model, message) {
+    constructor(model, message, status = 429) {
       super(message);
       this.name = 'ModelQuotaError';
       this.model = model;
+      this.status = status;
       this.dailyQuota = isDailyQuotaMessage(message);
     }
+  }
+
+  function resetOutageRecovery() {
+    outageRecovery = { active: false, failedCycles: 0, recoveredAt: 0 };
+  }
+
+  function refreshOutageRecovery() {
+    if (
+      outageRecovery.active &&
+      outageRecovery.recoveredAt &&
+      Date.now() - outageRecovery.recoveredAt >= RECOVERY_STABILITY_MS
+    ) {
+      resetOutageRecovery();
+    }
+  }
+
+  function noteModelSuccess() {
+    if (!outageRecovery.active) return;
+    if (!outageRecovery.recoveredAt) outageRecovery.recoveredAt = Date.now();
+    refreshOutageRecovery();
+  }
+
+  function logModelStatus(message, level, onLog) {
+    if (onLog) {
+      onLog(message, level);
+    } else if (typeof ThreadBench.logMessage === 'function') {
+      ThreadBench.logMessage(message, level);
+    }
+  }
+
+  function getRecoveryChain(modelChain) {
+    const bestModelIndex = modelChain.indexOf('gemini-3.5-flash-lite');
+    return bestModelIndex >= 0 ? modelChain.slice(bestModelIndex) : modelChain.slice();
   }
 
   function resolveModelChain(config = {}, role = 'bulk') {
@@ -81,9 +123,10 @@
   function trimPostBody(text, limit = MAX_POST_CHARS) {
     const clean = String(text || '').trim();
     if (clean.length <= limit) return clean;
-    const headLen = Math.floor(limit * 0.72);
-    const tailLen = limit - headLen - 24;
-    return `${clean.slice(0, headLen)}\n\n[...trimmed...]\n\n${clean.slice(clean.length - tailLen)}`;
+    const marker = '\n\n[...trimmed...]\n\n';
+    const headLen = Math.min(2500, Math.max(0, limit - marker.length));
+    const tailLen = Math.min(1000, Math.max(0, limit - headLen - marker.length));
+    return `${clean.slice(0, headLen)}${marker}${tailLen ? clean.slice(clean.length - tailLen) : ''}`;
   }
 
   function stripThinkingAndFences(rawText) {
@@ -111,7 +154,7 @@
   }
 
   /**
-   * Executes a single model call, handling Gemma 400 responseSchema fallback and 429/5xx retries.
+   * Executes a single model call, handling schema fallback and retrying 429/5xx responses twice.
    */
   async function callSingleModel({
     apiKey,
@@ -121,7 +164,8 @@
     responseSchema = null,
     responseMimeType = 'application/json',
     temperature = 0.1,
-    maxOutputTokens = 8192,
+    maxOutputTokens = 65536,
+    throwOnMaxTokens = false,
     rpmLimit = 15,
     signal = null,
     usePromptSchemaFallback = false,
@@ -205,6 +249,9 @@
 
         const finishReason = candidate.finishReason || 'STOP';
         const text = (candidate.content?.parts || []).map((p) => p.text || '').join('');
+        if (throwOnMaxTokens && finishReason === 'MAX_TOKENS') {
+          throw new BatchParseError(`Model ${model} reached MAX_TOKENS.`);
+        }
         if (!text) {
           throw new BatchParseError(`Empty output from ${model} (finishReason: ${finishReason}).`);
         }
@@ -238,6 +285,7 @@
           responseMimeType,
           temperature,
           maxOutputTokens,
+          throwOnMaxTokens,
           rpmLimit,
           signal,
           usePromptSchemaFallback: true,
@@ -256,6 +304,7 @@
           responseMimeType,
           temperature,
           maxOutputTokens,
+          throwOnMaxTokens,
           rpmLimit,
           signal,
           usePromptSchemaFallback: true,
@@ -264,7 +313,7 @@
       }
 
       if (res.status === 404) {
-        throw new ModelQuotaError(model, errMsg);
+        throw new ModelQuotaError(model, errMsg, res.status);
       }
 
       const isRetryable = res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
@@ -279,9 +328,7 @@
           await sleepWithSignal(baseMs + jitter, signal);
           continue;
         }
-        if (res.status === 429) {
-          throw new ModelQuotaError(model, errMsg);
-        }
+        throw new ModelQuotaError(model, errMsg, res.status);
       }
 
       throw new Error(errMsg);
@@ -289,7 +336,7 @@
   }
 
   /**
-   * Executes a Gemini/Gemma call across a model waterfall chain, failing over automatically on quota exhaustion.
+   * Executes a Gemini/Gemma call across a model waterfall, retrying transient failures before cascading.
    */
   async function callGenerateContent({
     apiKey,
@@ -301,7 +348,9 @@
     responseSchema = null,
     responseMimeType = 'application/json',
     temperature = 0.1,
-    maxOutputTokens = 8192,
+    maxOutputTokens = 65536,
+    throwOnMaxTokens = false,
+    failoverOnBatchParseError = false,
     rpmLimit = 15,
     signal = null,
     onLog = null,
@@ -318,54 +367,114 @@
         ? ELITE_WRITER_WATERFALL
       : [model || 'gemini-3.5-flash-lite'];
 
+    refreshOutageRecovery();
     const exhausted = exhaustedModels instanceof Set ? exhaustedModels : new Set();
-    let candidates = baseChain.filter((m) => !exhausted.has(m));
-    if (candidates.length === 0) {
-      candidates = [baseChain[baseChain.length - 1]];
-    }
 
-    for (let i = 0; i < candidates.length; i++) {
-      const activeModel = candidates[i];
-      try {
-        const result = await callSingleModel({
-          apiKey,
-          model: activeModel,
-          systemPrompt,
-          userPrompt,
-          responseSchema,
-          responseMimeType,
-          temperature,
-          maxOutputTokens,
-          rpmLimit,
-          signal
-        });
-        if (onModelUsed) onModelUsed(activeModel);
-        return result;
-      } catch (err) {
-        if (err?.name === 'AbortError') throw err;
-        if (err instanceof ModelQuotaError && i < candidates.length - 1) {
-          exhausted.add(activeModel);
+    async function runModelCycle(cycleChain, isRecoveryCycle) {
+      if (isRecoveryCycle) {
+        cycleChain.forEach((candidate) => exhausted.delete(candidate));
+      }
+
+      const available = cycleChain.filter((candidate) => !exhausted.has(candidate));
+      const candidates = available.length > 0 ? available : cycleChain.slice();
+
+      for (let i = 0; i < candidates.length; i++) {
+        const activeModel = candidates[i];
+        try {
+          const result = await callSingleModel({
+            apiKey,
+            model: activeModel,
+            systemPrompt,
+            userPrompt,
+            responseSchema,
+            responseMimeType,
+            temperature,
+            maxOutputTokens,
+            throwOnMaxTokens,
+            rpmLimit,
+            signal
+          });
+          if (isRecoveryCycle) {
+            outageRecovery.active = true;
+            outageRecovery.recoveredAt = Date.now();
+            exhausted.delete(activeModel);
+            logModelStatus(`Model recovery succeeded with ${activeModel}; resuming the pipeline.`, 'ok', onLog);
+          }
+          noteModelSuccess();
+          if (onModelUsed) onModelUsed(activeModel);
+          return result;
+        } catch (err) {
+          if (err?.name === 'AbortError') throw err;
+          if (err instanceof BatchParseError && failoverOnBatchParseError && i < candidates.length - 1) {
+            logModelStatus(
+              `Structured output from ${activeModel} was truncated or invalid (${err.message}); failing over to ${candidates[i + 1]}.`,
+              'warn',
+              onLog
+            );
+            continue;
+          }
+          if (!(err instanceof ModelQuotaError)) throw err;
+
+          if (err.dailyQuota || err.status === 404) exhausted.add(activeModel);
+          if (i >= candidates.length - 1) throw err;
+
           const nextModel = candidates[i + 1];
           const failover = {
             fromModel: activeModel,
             toModel: nextModel,
             reason: err.message,
+            status: err.status,
             dailyQuota: err.dailyQuota
           };
           const limitType = err.dailyQuota ? 'Daily quota exhausted' : 'Quota/availability limit';
           const message = `${limitType} on ${activeModel} (${err.message}); failing over to ${nextModel}.`;
           if (onModelFailover) onModelFailover(failover);
-          if (onLog) {
-            onLog(message, 'warn');
-          } else if (typeof ThreadBench.logMessage === 'function') {
-            ThreadBench.logMessage(message, 'warn');
-          }
+          logModelStatus(message, 'warn', onLog);
           if (typeof global.dispatchEvent === 'function' && typeof global.CustomEvent === 'function') {
             global.dispatchEvent(new global.CustomEvent('threadbench:model-failover', { detail: failover }));
           }
-          continue;
         }
-        throw err;
+      }
+    }
+
+    let isRecoveryCycle = false;
+    let cycleChain = baseChain.slice();
+    while (true) {
+      try {
+        return await runModelCycle(cycleChain, isRecoveryCycle);
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        if (!(err instanceof ModelQuotaError)) throw err;
+        if (err.status === 404) throw err;
+
+        refreshOutageRecovery();
+        if (!outageRecovery.active) {
+          outageRecovery.active = true;
+          outageRecovery.failedCycles = 0;
+          outageRecovery.recoveredAt = 0;
+        } else if (isRecoveryCycle || outageRecovery.recoveredAt) {
+          outageRecovery.failedCycles++;
+        }
+
+        if (outageRecovery.failedCycles >= MAX_OUTAGE_RECOVERY_CYCLES) {
+          logModelStatus(
+            `All model recovery cycles failed (${MAX_OUTAGE_RECOVERY_CYCLES}); automatic retries stopped. Resume the pipeline when you are ready.`,
+            'err',
+            onLog
+          );
+          throw err;
+        }
+
+        const nextCycle = outageRecovery.failedCycles + 1;
+        const recoveryChain = getRecoveryChain(baseChain);
+        logModelStatus(
+          `All available models failed. Waiting 1 hour before recovery cycle ${nextCycle}/${MAX_OUTAGE_RECOVERY_CYCLES}, starting with ${recoveryChain[0]}.`,
+          'warn',
+          onLog
+        );
+        await sleepWithSignal(OUTAGE_RETRY_DELAY_MS, signal);
+        cycleChain = recoveryChain;
+        isRecoveryCycle = true;
       }
     }
   }
@@ -470,7 +579,9 @@
       userPrompt,
       responseSchema: schema,
       temperature: 0.15,
-      maxOutputTokens: 2048,
+      maxOutputTokens: 65536,
+      throwOnMaxTokens: true,
+      failoverOnBatchParseError: true,
       rpmLimit,
       signal,
       onLog,
@@ -541,7 +652,7 @@
       notable_quote: {
         type: 'STRING',
         nullable: true,
-        description: 'One short verbatim sentence (under 200 chars) capturing a revealing insight or feeling from the post.'
+        description: 'A concise verbatim quote of 1-2 sentences maximum (under 200 chars total) capturing a revealing insight or feeling from the post.'
       }
     };
 
@@ -685,7 +796,9 @@
         userPrompt: formatBatchPrompt(items),
         responseSchema: schema,
         temperature: 0.1,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 65536,
+        throwOnMaxTokens: true,
+        failoverOnBatchParseError: items.length === 1,
         rpmLimit,
         signal,
         onLog,
@@ -741,7 +854,15 @@
       if (err instanceof BatchParseError && items.length > 1) {
         const mid = Math.ceil(items.length / 2);
         if (onLog) {
-          onLog(`Splitting batch (${items.length} -> ${mid} + ${items.length - mid}) after parse/token limit error: ${err.message}`, 'warn');
+          const reason = /MAX_TOKENS/.test(err.message)
+            ? 'MAX_TOKENS'
+            : /JSON parse failed/.test(err.message)
+              ? 'truncated JSON output'
+              : null;
+          const message = reason
+            ? `Batch truncated (${reason}) - auto-splitting ${items.length} posts into ${mid} + ${items.length - mid}...`
+            : `Splitting batch (${items.length} -> ${mid} + ${items.length - mid}) after parse/token limit error: ${err.message}`;
+          onLog(message, 'warn');
         }
         const left = await executeBatchWithSplit({
           items: items.slice(0, mid),
@@ -823,7 +944,8 @@
       '- Convert reported duration (months*30.4, years*365, weeks*7) into duration_days; use null if no duration is stated.',
       '- sentiment_1_to_10 reflects how the author feels about their own progress (1=discouraged/quitting, 5=mixed/neutral, 7-8=positive with caveats, 9-10=euphoric).',
       '- For Bucket B ("stall") posts, mark is_valid_progress_report=true if it is a genuine personal stall/burnout/plateau/recovery account.',
-      '- Keep reason tags concise (2-5 words each) so similar themes aggregate cleanly.'
+      '- Keep reason tags concise (2-5 words each) so similar themes aggregate cleanly.',
+      '- Keep notable_quote concise: 1-2 sentences maximum.'
     ].join('\n');
 
     const formatBatchPrompt = (items) => {
@@ -1068,22 +1190,62 @@
       'Preserve the exact category and raw_tag strings so deterministic code can join them back.'
     ].join(' ');
 
-    const userPrompt = `Cluster these extracted tag lists into clean canonical themes per category:\n\n${JSON.stringify(inputBuckets)}`;
+    const tagItems = Object.entries(inputBuckets).flatMap(([category, tags]) =>
+      tags.map((raw_tag) => ({ category, raw_tag }))
+    );
 
-    const res = await callGenerateContent({
-      apiKey,
-      modelChain,
-      exhaustedModels,
-      systemPrompt,
-      userPrompt,
-      responseSchema: schema,
-      temperature: 0.1,
-      maxOutputTokens: 8192,
-      rpmLimit: config.rpmLimit || 15,
-      signal,
-      onLog,
-      onModelUsed
-    });
+    async function clusterWithSplit(items) {
+      const buckets = {};
+      for (const { category, raw_tag } of items) {
+        if (!buckets[category]) buckets[category] = [];
+        buckets[category].push(raw_tag);
+      }
+
+      try {
+        return await callGenerateContent({
+          apiKey,
+          modelChain,
+          exhaustedModels,
+          systemPrompt,
+          userPrompt: `Cluster these extracted tag lists into clean canonical themes per category:\n\n${JSON.stringify(buckets)}`,
+          responseSchema: schema,
+          temperature: 0.1,
+          maxOutputTokens: 65536,
+          throwOnMaxTokens: true,
+          failoverOnBatchParseError: items.length === 1,
+          rpmLimit: config.rpmLimit || 15,
+          signal,
+          onLog,
+          onModelUsed
+        });
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        if (!(err instanceof BatchParseError)) throw err;
+
+        if (items.length > 1) {
+          const mid = Math.ceil(items.length / 2);
+          const reason = /MAX_TOKENS/.test(err.message) ? 'MAX_TOKENS' : 'truncated JSON output';
+          if (onLog) {
+            onLog(`Batch truncated (${reason}) - auto-splitting ${items.length} tags into ${mid} + ${items.length - mid}...`, 'warn');
+          }
+          const left = await clusterWithSplit(items.slice(0, mid));
+          const right = await clusterWithSplit(items.slice(mid));
+          return {
+            mappings: [
+              ...(Array.isArray(left?.mappings) ? left.mappings : []),
+              ...(Array.isArray(right?.mappings) ? right.mappings : [])
+            ]
+          };
+        }
+
+        if (onLog) {
+          onLog(`Skipping unclusterable tag "${items[0]?.raw_tag || ''}" after model failover: ${err.message}`, 'warn');
+        }
+        return { mappings: [] };
+      }
+    }
+
+    const res = await clusterWithSplit(tagItems);
 
     const taxonomy = {};
     for (const cat of Object.keys(categories)) {
@@ -1106,6 +1268,7 @@
     BatchParseError,
     ModelQuotaError,
     resolveModelChain,
+    resetOutageRecovery,
     callGenerateContent,
     autoDetectDomainMetrics,
     buildPass1Schema,
