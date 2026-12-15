@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ThreadBench — Reddit Community Progression Meta-Analyzer</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script defer src="src/storage.js"></script>
+  <script defer src="src/adapters.js"></script>
+  <script defer src="src/gemini.js"></script>
+  <script defer src="src/aggregator.js"></script>
+  <script defer src="src/reporter.js"></script>
+  <script defer src="src/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">TB</div>
+        <div>
+          <h1 class="brand-title">ThreadBench</h1>
+          <p class="brand-subtitle">Domain-Agnostic Reddit Progression Meta-Analyzer</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="pill pill-privacy" title="Runs entirely in your browser. API key stays in sessionStorage only.">
+          100% Client-Side • Zero Backend
+        </span>
+        <button id="btn-open-runs" type="button" class="btn btn-secondary">
+          Resume Previous Run <span id="saved-runs-badge" class="badge">0</span>
+        </button>
+        <button id="btn-theme-toggle" type="button" class="btn btn-icon" title="Toggle Dark/Light Theme" aria-label="Toggle theme">
+          <span id="theme-icon">☀️</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- STEP 1: API KEY & MODEL CONFIG -->
+    <section class="card" aria-labelledby="heading-api">
+      <div class="card-header">
+        <div>
+          <span class="step-tag">Step 1</span>
+          <h2 id="heading-api">Google AI Studio Key &amp; Model Pacing</h2>
+        </div>
+        <span id="api-status-pill" class="pill pill-muted">No API Key Set</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="field field-span-2">
+          <label for="api-key-input">
+            Gemini API Key
+            <span class="label-note">(stored in <code>sessionStorage</code> only — cleared when tab closes)</span>
+          </label>
+          <div class="input-group">
+            <input
+              id="api-key-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="AIzaSy..."
+            />
+            <button id="btn-toggle-key" type="button" class="btn btn-secondary btn-sm">Show</button>
+            <button id="btn-clear-key" type="button" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="model-select">Bulk Extraction Model (Pass 1)</label>
+          <select id="model-select">
+            <option value="auto_waterfall" selected>Auto-Waterfall (Recommended)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Manual single-model override)</option>
+            <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Manual single-model override)</option>
+            <option value="gemma-4-31b-it">gemma-4-31b-it (Manual single-model override)</option>
+          </select>
+          <span class="label-note">Choose Auto-Waterfall for automatic quota failover, or pin extraction to one model.</span>
+        </div>
+      </div>
+
+      <div class="grid-3 mt-sm">
+        <div class="field field-span-2 checkbox-row-wrap">
+          <label class="checkbox-label" for="upgrade-writer-toggle">
+            <input id="upgrade-writer-toggle" type="checkbox" checked />
+            <span>
+              Use the Elite model waterfall for <strong>Pass-2 Deep-Dive</strong> &amp; <strong>Final Narrative Writer</strong>
+            </span>
+          </label>
+        </div>
+
+        <div class="inline-pair">
+          <div class="field">
+            <label for="batch-size-input">Batch Size (15–20)</label>
+            <input id="batch-size-input" type="number" min="5" max="25" value="18" />
+          </div>
+          <div class="field">
+            <label for="rpm-limit-input">RPM Limit</label>
+            <input id="rpm-limit-input" type="number" min="1" max="120" value="15" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2: ARCHIVE INGESTION -->
+    <section class="card" aria-labelledby="heading-upload">
+      <div class="card-header">
+        <div>
+          <span class="step-tag">Step 2</span>
+          <h2 id="heading-upload">Upload Reddit Subreddit Archive (.jsonl)</h2>
+        </div>
+        <span id="file-format-pill" class="pill pill-muted">Waiting for .jsonl</span>
+      </div>
+
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload Arctic Shift Reddit jsonl archive">
+        <input id="file-input" type="file" accept=".jsonl,.ndjson" hidden />
+        <div class="dropzone-content">
+          <div class="dropzone-icon" aria-hidden="true">📂</div>
+          <p class="dropzone-title">Drag &amp; drop an unzipped Arctic Shift Reddit <code>.jsonl</code> file here</p>
+          <p class="dropzone-sub">
+            Streams subreddit submissions or comments line-by-line in the browser (100-word floor, deleted/AutoModerator filtering, Stage-1 progress vs. stall bucketing) so multi-GB exports never crash RAM.
+          </p>
+          <button id="btn-browse-file" type="button" class="btn btn-primary btn-sm">Choose .jsonl File</button>
+        </div>
+      </div>
+
+      <div class="helper-callout mt-sm">
+        <strong>How to extract Arctic Shift <code>.zst</code> archives locally first:</strong>
+        <ul>
+          <li>
+            <strong>CLI (macOS/Linux/Windows):</strong> Run <code>zstd -d subreddit_posts.jsonl.zst</code> to unpack the raw <code>.jsonl</code> file.
+          </li>
+          <li>
+            <strong>Windows GUI:</strong> Right-click the <code>.zst</code> download and extract with <strong>7-Zip ZS</strong> or <strong>PeaZip</strong>, then drop the resulting <code>.jsonl</code> above.
+          </li>
+        </ul>
+      </div>
+
+      <div class="adapter-controls reddit-controls mt-md">
+        <div class="field checkbox-align">
+          <label class="checkbox-label" for="bypass-stage1-toggle">
+            <input id="bypass-stage1-toggle" type="checkbox" />
+            <span>
+              Bypass Stage-1 keyword &amp; 100-word floor filters
+              <small>(keep all non-deleted, non-bot posts — ideal for small curated test files)</small>
+            </span>
+          </label>
+        </div>
+
+        <div class="adapter-btn-group">
+          <button id="btn-reparse" type="button" class="btn btn-secondary btn-sm" disabled>Re-parse File</button>
+          <button id="btn-cancel-parse" type="button" class="btn btn-danger btn-sm hidden">Cancel Scan</button>
+        </div>
+      </div>
+
+      <!-- Streaming Progress -->
+      <div id="parse-progress-wrap" class="progress-wrap mt-md hidden">
+        <div class="progress-meta">
+          <span id="parse-progress-label">Streaming file…</span>
+          <span id="parse-progress-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="parse-progress-bar" class="progress-fill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <!-- Funnel KPIs -->
+      <div class="kpi-grid mt-md">
+        <div class="kpi-card">
+          <span class="kpi-label">Total Scanned</span>
+          <strong id="kpi-scanned" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Deleted / Bots</span>
+          <strong id="kpi-deleted" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Filtered Out</span>
+          <strong id="kpi-filtered" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Unique Authors</span>
+          <strong id="kpi-authors" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-accent-a">
+          <span class="kpi-label">Bucket A (Progress)</span>
+          <strong id="kpi-bucket-a" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-accent-b">
+          <span class="kpi-label">Bucket B (Stall)</span>
+          <strong id="kpi-bucket-b" class="kpi-value">0</strong>
+        </div>
+      </div>
+
+      <div id="parse-summary-line" class="summary-line mt-sm hidden"></div>
+
+      <!-- Stage-1 Parsed Preview -->
+      <details id="preview-drawer" class="preview-drawer mt-md">
+        <summary>
+          <span>Inspect Stage-1 Surviving Posts Preview</span>
+          <span id="preview-count-badge" class="badge">0 posts</span>
+        </summary>
+        <div class="preview-toolbar">
+          <div class="segmented" role="group" aria-label="Filter parsed posts by bucket">
+            <button type="button" class="seg-btn active" data-bucket-filter="all">All</button>
+            <button type="button" class="seg-btn" data-bucket-filter="progress">Bucket A (Progress)</button>
+            <button type="button" class="seg-btn" data-bucket-filter="stall">Bucket B (Stall)</button>
+          </div>
+          <span class="muted-text">Showing up to first 50 matching entries</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Bucket</th>
+                <th>Author</th>
+                <th>Date</th>
+                <th>Words</th>
+                <th>Upvotes</th>
+                <th>Flair</th>
+                <th>Signals &amp; Snippet</th>
+              </tr>
+            </thead>
+            <tbody id="preview-tbody">
+              <tr>
+                <td colspan="8" class="empty-cell">Upload a Reddit .jsonl archive above to inspect parsed entries.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- STEP 3: DOMAIN & SCHEMA CONFIGURATOR -->
+    <section class="card" aria-labelledby="heading-schema">
+      <div class="card-header">
+        <div>
+          <span class="step-tag">Step 3</span>
+          <h2 id="heading-schema">Domain &amp; Schema Configurator</h2>
+        </div>
+        <div class="header-actions">
+          <button id="btn-auto-detect" type="button" class="btn btn-secondary btn-sm" disabled title="Samples up to 50 candidate posts and asks Gemini to propose domain metrics">
+            ✨ Auto-Detect Domain Metrics
+          </button>
+          <button id="btn-add-metric" type="button" class="btn btn-primary btn-sm">+ Add Metric</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="domain-context-input">
+            Subreddit / Domain Context
+            <span class="label-note">(helps Gemini interpret milestones accurately)</span>
+          </label>
+          <input
+            id="domain-context-input"
+            type="text"
+            placeholder="e.g. r/chess rapid improvement, r/C25K running progression, r/dreamingspanish"
+          />
+        </div>
+
+        <div class="field">
+          <label for="tier-breakpoints-input">
+            Milestone Tier Breakpoints (Primary Metric)
+            <span class="label-note">(leave blank for auto-quartiles)</span>
+          </label>
+          <input
+            id="tier-breakpoints-input"
+            type="text"
+            placeholder="Auto — or enter comma-separated cutoffs, e.g. 150, 600, 1500"
+          />
+        </div>
+      </div>
+
+      <div class="preset-bar mt-sm">
+        <span class="muted-text">Quick schema presets (optional):</span>
+        <button type="button" class="btn btn-ghost btn-xs" data-preset="chess">r/chess Preset</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-preset="fitness">r/C25K Running Preset</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-preset="language">Language Immersion Preset</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-preset="clear">Clear All</button>
+      </div>
+
+      <div class="metrics-header-row mt-md">
+        <span>Primary</span>
+        <span>Metric Name (<code>snake_case</code>)</span>
+        <span>Type</span>
+        <span>Direction</span>
+        <span>Description / Unit (for Gemini)</span>
+        <span></span>
+      </div>
+      <div id="metrics-list" class="metrics-list"></div>
+
+      <div class="divider"></div>
+
+      <!-- Elite Cohort Cutoff -->
+      <div class="elite-config">
+        <div class="elite-mode-col">
+          <h3>Elite Cohort / Top Tier Cutoff</h3>
+          <p class="muted-text">
+            Pass-2 Deep-Dive analyzes unique authors (latest report) who qualify for this top tier.
+          </p>
+          <div class="radio-group mt-sm">
+            <label class="radio-label">
+              <input type="radio" name="elite-mode" value="auto_top10" checked />
+              <span><strong>Auto (Top 10% of unique authors)</strong> using Primary Progress Metric</span>
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="elite-mode" value="custom_rule" />
+              <span><strong>Custom Rule</strong></span>
+            </label>
+          </div>
+        </div>
+
+        <div id="custom-rule-builder" class="custom-rule-box disabled-box">
+          <div class="field">
+            <label for="elite-rule-metric">Metric</label>
+            <select id="elite-rule-metric" disabled></select>
+          </div>
+          <div class="field">
+            <label for="elite-rule-op">Operator</label>
+            <select id="elite-rule-op" disabled>
+              <option value=">=">&gt;=</option>
+              <option value="<=">&lt;=</option>
+              <option value="==">==</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="elite-rule-value">Target Value</label>
+            <input
+              id="elite-rule-value"
+              type="text"
+              disabled
+              placeholder="e.g. 1500, 360, or 8"
+            />
+          </div>
+          <p class="rule-examples">
+            Examples: <code>end_elo &gt;= 1500</code>, <code>mile_seconds &lt;= 360</code>, <code>duolingo_section &gt;= 8</code>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 4: PIPELINE EXECUTION & TELEMETRY -->
+    <section class="card" aria-labelledby="heading-pipeline">
+      <div class="card-header">
+        <div>
+          <span class="step-tag">Step 4</span>
+          <h2 id="heading-pipeline">Extraction Pipeline &amp; Telemetry</h2>
+        </div>
+        <div class="telemetry-badges">
+          <span class="pill pill-elite">
+            Elite Match Counter: <strong id="elite-match-count">0</strong>
+          </span>
+          <span id="pipeline-stage-pill" class="pill pill-muted">Idle</span>
+        </div>
+      </div>
+
+      <div class="pipeline-controls">
+        <button id="btn-run-pipeline" type="button" class="btn btn-primary" disabled>
+          ▶ Run Extraction &amp; Generate Report
+        </button>
+        <button id="btn-pause-pipeline" type="button" class="btn btn-secondary" disabled>
+          ⏸ Pause
+        </button>
+        <button id="btn-resume-latest" type="button" class="btn btn-secondary">
+          ↻ Resume Previous Run
+        </button>
+      </div>
+
+      <div class="progress-wrap mt-md">
+        <div class="progress-meta">
+          <span id="pipeline-progress-label">Ready — upload a Reddit .jsonl archive to begin</span>
+          <span id="pipeline-progress-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="pipeline-progress-bar" class="progress-fill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <div class="log-panel mt-md">
+        <div class="log-header">
+          <span>Batch Status Log</span>
+          <button id="btn-clear-log" type="button" class="btn btn-ghost btn-xs">Clear Log</button>
+        </div>
+        <div id="batch-log" class="batch-log" role="log" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- STEP 5: REPORT OUTPUT & EXPORTS -->
+    <section class="card" aria-labelledby="heading-output">
+      <div class="card-header">
+        <div>
+          <span class="step-tag">Step 5</span>
+          <h2 id="heading-output">Meta-Analysis Report &amp; Exports</h2>
+        </div>
+        <div class="header-actions">
+          <button id="btn-copy-report" type="button" class="btn btn-secondary btn-sm" disabled>Copy Text</button>
+          <button id="btn-download-txt" type="button" class="btn btn-primary btn-sm" disabled>Download Report (.txt)</button>
+          <button id="btn-download-md" type="button" class="btn btn-secondary btn-sm" disabled>Download (.md)</button>
+          <button id="btn-download-csv" type="button" class="btn btn-secondary btn-sm" disabled>Download Raw Dataset (.csv)</button>
+        </div>
+      </div>
+
+      <div class="output-tabs" role="tablist">
+        <button type="button" class="tab-btn active" data-output-tab="rendered" role="tab" aria-selected="true">
+          Rendered Report &amp; Charts
+        </button>
+        <button type="button" class="tab-btn" data-output-tab="plaintext" role="tab" aria-selected="false">
+          Plain Text / Markdown Export
+        </button>
+      </div>
+
+      <div id="tab-rendered" class="tab-panel active">
+        <div id="charts-grid" class="charts-grid hidden">
+          <div class="chart-card">
+            <h3>Sentiment Across Tiers: All Reports vs. Repeat Authors</h3>
+            <canvas id="chart-sentiment-tiers"></canvas>
+          </div>
+          <div class="chart-card">
+            <h3>Method &amp; Tool Sentiment Comparison</h3>
+            <canvas id="chart-methods"></canvas>
+          </div>
+          <div class="chart-card">
+            <h3>Median Timeline vs. Longitudinal Pace</h3>
+            <canvas id="chart-timelines"></canvas>
+          </div>
+          <div class="chart-card">
+            <h3>Top Elite Struggles &amp; Bucket B Stall Drivers</h3>
+            <canvas id="chart-struggles-stalls"></canvas>
+          </div>
+        </div>
+
+        <div id="rendered-report" class="report-body">
+          <div class="empty-report">
+            Run the analysis pipeline to generate interactive Chart.js visualizations and the full Reddit community meta-analysis report.
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-plaintext" class="tab-panel">
+        <textarea
+          id="plaintext-report"
+          class="plaintext-output"
+          readonly
+          placeholder="Plain-text / Markdown output modeled after the r/dreamingspanish reference post will appear here..."
+        ></textarea>
+      </div>
+    </section>
+  </main>
+
+  <!-- SAVED RUNS MODAL -->
+  <div id="runs-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="runs-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="runs-modal-title">Saved Runs (IndexedDB)</h2>
+        <button id="btn-close-runs" type="button" class="btn btn-ghost btn-sm" aria-label="Close modal">✕</button>
+      </div>
+      <p class="muted-text">
+        Stage-1 parsed posts, completed Gemini batches, and generated reports are checkpointed locally in IndexedDB so you can safely refresh or resume interrupted runs.
+      </p>
+      <div id="runs-list" class="runs-list mt-md"></div>
+      <div class="modal-footer mt-md">
+        <button id="btn-wipe-all-runs" type="button" class="btn btn-danger btn-sm">Clear All Saved Runs</button>
+        <button id="btn-close-runs-footer" type="button" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
