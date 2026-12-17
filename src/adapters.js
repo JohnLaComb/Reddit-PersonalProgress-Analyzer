@@ -4,6 +4,7 @@
   const ThreadBench = (global.ThreadBench = global.ThreadBench || {});
 
   const REDDIT_WORD_FLOOR = 100;
+  const GENERAL_WORD_FLOOR = 200;
   const YIELD_INTERVAL = 1500;
 
   const IGNORED_REDDIT_AUTHORS = new Set([
@@ -16,6 +17,10 @@
 
   const BUCKET_A_FLAIR_RE = /\b(progress|update|milestone|report|success|retrospective|journey|achievement|level\s*\d+|rank\s*up|victory|pr\b|pb\b)\b/i;
   const BUCKET_B_FLAIR_RE = /\b(rant|vent|burnout|quit|quitting|plateau|struggle|stuck|tilt|motivation|help|slump|regression)\b/i;
+  const AUTO_DROP_FLAIR_RE = /meme|shitpost|announcement|meta|weekly thread/i;
+  const HIGH_SIGNAL_FLAIR_RE = /progress|report|win|achievement|milestone|update|success|before.*after|victory/i;
+  const UNIVERSAL_MILESTONE_RE = /\b(progress\s*report|update|milestone|level\s*\d+|w\d+d\d+|before\s*(&|and)\s*after|race\s*report)\b|\b\d+(\.\d+)?\s*(hrs?|hours?|days?|weeks?|months?|years?|elo|rating|wpm|lbs?|kg|k|miles?|streak)\b|\b(hit|reached|crossed|passed|broke|completed|finished)\s+\d+/i;
+  const QUESTION_TITLE_RE = /^(how|what|should|can|anyone|does|why|is it)\b/i;
 
   const PROGRESS_TIMEFRAME_RE = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|eighteen|twenty)\s+(months?|years?|yrs?|weeks?|wks?|days?|hours?|hrs?)\b/i;
   const PROGRESS_MILESTONE_RE = /\b(progress\s*(?:report|update)|milestone(?:\s*update)?|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|eighteen|twenty)[\s-]+(?:months?|years?|yrs?|weeks?|days?)(?:\s+[\w-]+){0,2}\s+update|retrospective|journey|routine|check[\s-]?in|before\s+and\s+after|(?:from\s+)?\d{2,}[\w.:/]*\s+to\s+\d{2,}[\w.:/]*|finally\s+(hit|broke|crossed|reached)|started\s+(at|from|back\s+in)|takeaways?|what\s+worked)\b/i;
@@ -63,6 +68,25 @@
     return matches ? matches.length : 0;
   }
 
+  function isHighSignalFlair(flair) {
+    return HIGH_SIGNAL_FLAIR_RE.test(String(flair || ''));
+  }
+
+  function isQuestionTitle(title) {
+    const trimmed = String(title || '').trim();
+    return trimmed.endsWith('?') || QUESTION_TITLE_RE.test(trimmed);
+  }
+
+  function titleMatchesRescueKeywords(title, rescueKeywords) {
+    if (!Array.isArray(rescueKeywords)) return false;
+    return rescueKeywords.some((keyword) => {
+      const normalized = String(keyword || '').trim();
+      if (!normalized || normalized.length > 40) return false;
+      const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+      return new RegExp(`\\b${escaped}\\b`, 'i').test(title);
+    });
+  }
+
   /**
    * Classifies a normalized Reddit post into Bucket A ('progress'), Bucket B ('stall'), or rejects it.
    * @param {object} post
@@ -71,18 +95,35 @@
    */
   function classifyStage1(post, options = {}) {
     const bypass = Boolean(options.bypassStage1);
+    const legacy = Boolean(options.legacyStage1);
     const combinedText = `${post.title ? post.title + '\n' : ''}${post.text || ''}`;
     const flair = (post.flair || '').trim();
 
     const stallFlair = flair ? BUCKET_B_FLAIR_RE.test(flair) : false;
-    const progressFlair = flair ? BUCKET_A_FLAIR_RE.test(flair) : false;
+    const highSignalFlair = isHighSignalFlair(flair);
+    const progressFlair = highSignalFlair || (flair ? BUCKET_A_FLAIR_RE.test(flair) : false);
+
+    if (AUTO_DROP_FLAIR_RE.test(flair)) {
+      return { accepted: false, reason: 'auto_drop_flair' };
+    }
+
+    const inMilestoneRescueRange = !legacy && post.word_count >= REDDIT_WORD_FLOOR && post.word_count < GENERAL_WORD_FLOOR && !highSignalFlair;
+    const rescueMatch = inMilestoneRescueRange &&
+      !isQuestionTitle(post.title) &&
+      (UNIVERSAL_MILESTONE_RE.test(post.title || '') || titleMatchesRescueKeywords(post.title || '', options.rescueKeywords));
+
+    if (!bypass && (post.word_count < REDDIT_WORD_FLOOR ||
+      (!legacy && post.word_count < GENERAL_WORD_FLOOR && !highSignalFlair && !rescueMatch))) {
+      return { accepted: false, reason: 'below_word_floor' };
+    }
 
     const timeframeHits = countRegexHits(combinedText, PROGRESS_TIMEFRAME_RE);
     const milestoneHits = countRegexHits(combinedText, PROGRESS_MILESTONE_RE);
     const metricHits = countRegexHits(combinedText, PROGRESS_METRIC_RE);
     const stallHits = countRegexHits(combinedText, STALL_KEYWORD_RE);
 
-    const progressScore = (progressFlair ? 2 : 0) + (milestoneHits * 2) + (timeframeHits > 0 ? 1 : 0) + (metricHits > 0 ? 1 : 0);
+    const progressScore = (progressFlair ? 2 : 0) + (milestoneHits * 2) + (timeframeHits > 0 ? 1 : 0) +
+      (metricHits > 0 ? 1 : 0) + (rescueMatch ? 2 : 0);
     const stallScore = (stallFlair ? 2 : 0) + stallHits;
 
     const signals = [];
@@ -90,12 +131,9 @@
     if (milestoneHits > 0) signals.push(`milestone(${milestoneHits})`);
     if (timeframeHits > 0) signals.push(`timeframe(${timeframeHits})`);
     if (metricHits > 0) signals.push(`metric(${metricHits})`);
+    if (rescueMatch) signals.push(titleMatchesRescueKeywords(post.title || '', options.rescueKeywords) ? 'rescue_keyword' : 'milestone_rescue');
     if (stallFlair) signals.push(`stall_flair:${flair}`);
     if (stallHits > 0) signals.push(`stall_kw(${stallHits})`);
-
-    if (!bypass && post.word_count < REDDIT_WORD_FLOOR) {
-      return { accepted: false, reason: 'below_word_floor' };
-    }
 
     if (stallScore > 0 && (stallFlair || (!progressFlair && stallHits >= 2 && (milestoneHits === 0 || stallHits > milestoneHits)) || progressScore === 0)) {
       return {
@@ -121,6 +159,14 @@
       };
     }
 
+    if (!legacy && post.word_count >= GENERAL_WORD_FLOOR) {
+      return {
+        accepted: true,
+        bucket: 'progress',
+        stage1Signals: ['word_floor_200']
+      };
+    }
+
     if (bypass) {
       return {
         accepted: true,
@@ -130,6 +176,59 @@
     }
 
     return { accepted: false, reason: 'no_stage1_match' };
+  }
+
+  function buildFilteredResult(basePosts, rescueCandidates, baseStats, options = {}) {
+    const stats = { ...baseStats, highSignalFlairs: baseStats.highSignalFlairs.slice() };
+    const posts = basePosts.slice();
+
+    for (const candidate of rescueCandidates) {
+      const verdict = classifyStage1(candidate, options);
+      if (!verdict.accepted) {
+        if (verdict.reason === 'below_word_floor') stats.belowWordFloor++;
+        else stats.noStage1Match++;
+        continue;
+      }
+
+      candidate.bucket = verdict.bucket;
+      candidate.stage1_signals = verdict.stage1Signals;
+      if (verdict.bucket === 'progress') stats.bucketACount++;
+      else stats.bucketBCount++;
+      posts.push(candidate);
+    }
+
+    posts.sort((a, b) => (a.created_utc || 0) - (b.created_utc || 0));
+    const authorSet = new Set(posts.map((post) => post.author_id));
+    stats.uniqueAuthors = authorSet.size;
+    stats.minUtc = null;
+    stats.maxUtc = null;
+    for (const post of posts) {
+      if (post.created_utc > 0) {
+        stats.minUtc = stats.minUtc === null ? post.created_utc : Math.min(stats.minUtc, post.created_utc);
+        stats.maxUtc = stats.maxUtc === null ? post.created_utc : Math.max(stats.maxUtc, post.created_utc);
+      }
+    }
+
+    return { posts, stats };
+  }
+
+  function applyRescueKeywords(parseResult, rescueKeywords) {
+    if (!parseResult || !Array.isArray(parseResult.basePosts) || !Array.isArray(parseResult.rescueCandidates)) {
+      throw new Error('This parsed archive does not include re-filterable milestone candidates. Re-parse the archive first.');
+    }
+
+    const options = {
+      bypassStage1: Boolean(parseResult.bypassStage1),
+      legacyStage1: Boolean(parseResult.legacyStage1),
+      rescueKeywords
+    };
+    const filtered = buildFilteredResult(
+      parseResult.basePosts,
+      parseResult.rescueCandidates,
+      parseResult.baseStats,
+      options
+    );
+    return { ...parseResult, ...filtered, rescueKeywords: Array.isArray(rescueKeywords) ? rescueKeywords.slice() : [] };
   }
 
   /**
@@ -193,18 +292,22 @@
       subreddit: '',
       totalScanned: 0,
       deletedOrBotFiltered: 0,
+      noiseFlairFiltered: 0,
       belowWordFloor: 0,
       noStage1Match: 0,
       malformedLines: 0,
       bucketACount: 0,
       bucketBCount: 0,
       uniqueAuthors: 0,
+      highSignalFlairs: [],
       minUtc: null,
       maxUtc: null
     };
 
-    const posts = [];
-    const authorSet = new Set();
+    const baseStats = stats;
+    const basePosts = [];
+    const rescueCandidates = [];
+    const highSignalFlairs = new Set();
     let lineBuffer = '';
     let linesSinceYield = 0;
 
@@ -234,6 +337,17 @@
       const title = String(raw.title || '').trim();
       const bodyRaw = raw.selftext !== undefined && raw.selftext !== null ? raw.selftext : (raw.body || '');
       const body = String(bodyRaw || '').trim();
+      const flair = String(raw.link_flair_text || '').trim();
+
+      if (AUTO_DROP_FLAIR_RE.test(flair)) {
+        stats.noiseFlairFiltered++;
+        return;
+      }
+
+      if (isHighSignalFlair(flair)) {
+        highSignalFlairs.add(flair);
+        stats.highSignalFlairs = Array.from(highSignalFlairs);
+      }
 
       if (
         !author ||
@@ -254,7 +368,6 @@
 
       const wordCount = countWords(combinedDisplay);
       const createdUtc = parseTimestampSec(raw.created_utc);
-      const flair = String(raw.link_flair_text || '').trim();
 
       const candidate = {
         post_id: String(raw.id || `r_${stats.totalScanned}`),
@@ -274,9 +387,16 @@
         permalink: raw.permalink ? String(raw.permalink) : ''
       };
 
+      if (!options.bypassStage1 && !options.legacyStage1 && wordCount >= REDDIT_WORD_FLOOR &&
+        wordCount < GENERAL_WORD_FLOOR && !isHighSignalFlair(flair)) {
+        rescueCandidates.push(candidate);
+        return;
+      }
+
       const verdict = classifyStage1(candidate, options);
       if (!verdict.accepted) {
         if (verdict.reason === 'below_word_floor') stats.belowWordFloor++;
+        else if (verdict.reason === 'auto_drop_flair') stats.noiseFlairFiltered++;
         else stats.noStage1Match++;
         return;
       }
@@ -287,13 +407,7 @@
       if (verdict.bucket === 'progress') stats.bucketACount++;
       else stats.bucketBCount++;
 
-      authorSet.add(candidate.author_id);
-      if (createdUtc > 0) {
-        stats.minUtc = stats.minUtc === null ? createdUtc : Math.min(stats.minUtc, createdUtc);
-        stats.maxUtc = stats.maxUtc === null ? createdUtc : Math.max(stats.maxUtc, createdUtc);
-      }
-
-      posts.push(candidate);
+      basePosts.push(candidate);
     }
 
     try {
@@ -320,7 +434,7 @@
                 pct: Math.min(99, Math.round((bytesRead / totalBytes) * 100)),
                 bytesRead,
                 totalBytes,
-                stats: { ...stats, uniqueAuthors: authorSet.size }
+                stats: { ...stats, uniqueAuthors: new Set(basePosts.map((post) => post.author_id)).size }
               });
             }
             await yieldToMain();
@@ -335,25 +449,36 @@
       reader.releaseLock();
     }
 
-    posts.sort((a, b) => (a.created_utc || 0) - (b.created_utc || 0));
-    stats.uniqueAuthors = authorSet.size;
+    stats.highSignalFlairs = Array.from(highSignalFlairs);
+    const filtered = buildFilteredResult(basePosts, rescueCandidates, baseStats, options);
 
     if (onProgress) {
       onProgress({
         pct: 100,
         bytesRead: totalBytes,
         totalBytes,
-        stats: { ...stats }
+        stats: { ...filtered.stats }
       });
     }
 
-    return { format: 'reddit_jsonl', posts, stats };
+    return {
+      format: 'reddit_jsonl',
+      ...filtered,
+      basePosts,
+      rescueCandidates,
+      baseStats: { ...baseStats },
+      bypassStage1: Boolean(options.bypassStage1),
+      legacyStage1: Boolean(options.legacyStage1),
+      rescueKeywords: Array.isArray(options.rescueKeywords) ? options.rescueKeywords.slice() : []
+    };
   }
 
   ThreadBench.Adapters = {
     REDDIT_WORD_FLOOR,
+    GENERAL_WORD_FLOOR,
     countWords,
     classifyStage1,
+    applyRescueKeywords,
     validateRedditFile,
     parseRedditJsonl,
     parseArchiveFile: parseRedditJsonl

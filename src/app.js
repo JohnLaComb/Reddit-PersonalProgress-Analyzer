@@ -38,6 +38,8 @@
     activeRunId: null,
     activeRunRecord: null,
     posts: [],
+    parsedArchive: null,
+    rescueKeywords: [],
     parseStats: null,
     parseAbortController: null,
     pipelineAbortController: null,
@@ -100,6 +102,18 @@
       .replace(/^_+|_+$/g, '');
   }
 
+  function normalizeRescueKeywords(keywords) {
+    const seen = new Set();
+    return (Array.isArray(keywords) ? keywords : [])
+      .map((keyword) => String(keyword || '').trim().replace(/\s+/g, ' '))
+      .filter((keyword) => {
+        const key = keyword.toLowerCase();
+        if (!keyword || keyword.length > 40 || seen.has(key) || seen.size >= 20) return false;
+        seen.add(key);
+        return true;
+      });
+  }
+
   function getApiKey() {
     return dom.apiKeyInput.value.trim();
   }
@@ -144,6 +158,7 @@
     dom.btnClearKey = $('btn-clear-key');
     dom.apiStatusPill = $('api-status-pill');
     dom.modelSelect = $('model-select');
+    dom.pass2ModelSelect = $('pass2-model-select');
     dom.batchSizeInput = $('batch-size-input');
     dom.rpmLimitInput = $('rpm-limit-input');
 
@@ -152,6 +167,7 @@
     dom.btnBrowseFile = $('btn-browse-file');
     dom.fileFormatPill = $('file-format-pill');
     dom.bypassStage1Toggle = $('bypass-stage1-toggle');
+    dom.legacyStage1Toggle = $('legacy-stage1-toggle');
     dom.btnReparse = $('btn-reparse');
     dom.btnCancelParse = $('btn-cancel-parse');
 
@@ -171,9 +187,14 @@
     dom.previewDrawer = $('preview-drawer');
     dom.previewCountBadge = $('preview-count-badge');
     dom.previewTbody = $('preview-tbody');
+    dom.highSignalFlairs = $('high-signal-flairs');
 
     dom.domainContextInput = $('domain-context-input');
     dom.tierBreakpointsInput = $('tier-breakpoints-input');
+    dom.rescueKeywordsList = $('rescue-keywords-list');
+    dom.rescueKeywordInput = $('rescue-keyword-input');
+    dom.btnAddRescueKeyword = $('btn-add-rescue-keyword');
+    dom.survivorBatchSummary = $('survivor-batch-summary');
     dom.btnAutoDetect = $('btn-auto-detect');
     dom.btnAddMetric = $('btn-add-metric');
     dom.metricsList = $('metrics-list');
@@ -196,9 +217,9 @@
     dom.btnClearLog = $('btn-clear-log');
 
     dom.btnCopyReport = $('btn-copy-report');
-    dom.btnDownloadTxt = $('btn-download-txt');
     dom.btnDownloadMd = $('btn-download-md');
     dom.btnDownloadCsv = $('btn-download-csv');
+    dom.btnDownloadCsvParts = $('btn-download-csv-parts');
     dom.btnImportCsv = $('btn-import-csv');
     dom.csvImportInput = $('csv-import-input');
     dom.chartsGrid = $('charts-grid');
@@ -292,7 +313,7 @@
       persistConfigToActiveRun();
     });
 
-    [dom.batchSizeInput, dom.rpmLimitInput, dom.reportStyleSelect].forEach((el) => {
+    [dom.pass2ModelSelect, dom.batchSizeInput, dom.rpmLimitInput, dom.reportStyleSelect].forEach((el) => {
       el.addEventListener('change', persistConfigToActiveRun);
     });
   }
@@ -500,6 +521,7 @@
     return {
       domainContext: dom.domainContextInput.value.trim(),
       tierBreakpoints: dom.tierBreakpointsInput.value.trim(),
+      rescueKeywords: state.rescueKeywords.slice(),
       metrics: cleanedMetrics,
       primaryMetric: primaryMetricObj ? primaryMetricObj.name : '',
       eliteMode: getEliteMode(),
@@ -510,10 +532,12 @@
       },
       extractionModel: dom.modelSelect.value || 'auto_waterfall',
       manualModelOverride: Boolean(dom.modelSelect.value && dom.modelSelect.value !== 'auto_waterfall'),
+      pass2Model: dom.pass2ModelSelect.value || 'auto_waterfall',
       batchSize: Math.max(10, Math.min(20, Number(dom.batchSizeInput.value) || 15)),
       rpmLimit: Math.max(1, Math.min(120, Number(dom.rpmLimitInput.value) || 15)),
-      reportStyle: dom.reportStyleSelect.value || 'journalistic',
-      bypassStage1: dom.bypassStage1Toggle.checked
+      reportStyle: dom.reportStyleSelect.value || 'reddit_post_maker',
+      bypassStage1: dom.bypassStage1Toggle.checked,
+      legacyStage1: dom.legacyStage1Toggle.checked
     };
   }
 
@@ -521,6 +545,8 @@
     if (!cfg) return;
     dom.domainContextInput.value = cfg.domainContext || '';
     dom.tierBreakpointsInput.value = cfg.tierBreakpoints || '';
+    state.rescueKeywords = normalizeRescueKeywords(cfg.rescueKeywords);
+    renderRescueKeywords();
     state.metrics = Array.isArray(cfg.metrics) ? cfg.metrics.map((m) => ({ ...m })) : [];
     renderMetricsBuilder();
 
@@ -535,18 +561,25 @@
       dom.modelSelect.value = cfg.extractionModel === 'gemini-4-neon' ? 'auto_waterfall' : cfg.extractionModel;
       if (!dom.modelSelect.value) dom.modelSelect.value = 'auto_waterfall';
     }
+    dom.pass2ModelSelect.value = cfg.pass2Model || 'auto_waterfall';
+    if (!dom.pass2ModelSelect.value) dom.pass2ModelSelect.value = 'auto_waterfall';
     const styleExists = Array.from(dom.reportStyleSelect.options).some((option) => option.value === cfg.reportStyle);
-    dom.reportStyleSelect.value = styleExists ? cfg.reportStyle : 'journalistic';
+    const reportStyle = cfg.reportStyle === 'reddit_overview' ? 'reddit_post_maker' : cfg.reportStyle;
+    dom.reportStyleSelect.value = styleExists || reportStyle === 'reddit_post_maker'
+      ? reportStyle
+      : 'reddit_post_maker';
     if (cfg.batchSize) {
       dom.batchSizeInput.value = Math.max(10, Math.min(20, Number(cfg.batchSize) || 15));
     }
     if (cfg.rpmLimit) dom.rpmLimitInput.value = cfg.rpmLimit;
     dom.bypassStage1Toggle.checked = Boolean(cfg.bypassStage1);
+    dom.legacyStage1Toggle.checked = Boolean(cfg.legacyStage1);
   }
 
   function initSchemaConfigurator() {
     renderMetricsBuilder();
     syncEliteRuleControls();
+    renderRescueKeywords();
 
     dom.btnAddMetric.addEventListener('click', () => {
       state.metrics.push({
@@ -573,6 +606,17 @@
       });
     });
 
+    dom.bypassStage1Toggle.addEventListener('change', () => {
+      if (dom.bypassStage1Toggle.checked) dom.legacyStage1Toggle.checked = false;
+      persistConfigToActiveRun();
+      if (state.currentFile) ingestFile(state.currentFile);
+    });
+    dom.legacyStage1Toggle.addEventListener('change', () => {
+      if (dom.legacyStage1Toggle.checked) dom.bypassStage1Toggle.checked = false;
+      persistConfigToActiveRun();
+      if (state.currentFile) ingestFile(state.currentFile);
+    });
+
     [
       dom.domainContextInput,
       dom.tierBreakpointsInput,
@@ -582,6 +626,15 @@
     ].forEach((el) => {
       el.addEventListener('change', persistConfigToActiveRun);
     });
+
+    dom.btnAddRescueKeyword.addEventListener('click', addRescueKeywordFromInput);
+    dom.rescueKeywordInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        addRescueKeywordFromInput();
+      }
+    });
+    dom.batchSizeInput.addEventListener('input', updateSurvivorCounts);
   }
 
   /* ---------------- Funnel KPIs & Preview Table ---------------- */
@@ -590,7 +643,7 @@
     const s = stats || {};
     dom.kpiScanned.textContent = formatNumber(s.totalScanned || 0);
     dom.kpiDeleted.textContent = formatNumber(s.deletedOrBotFiltered || 0);
-    dom.kpiFiltered.textContent = formatNumber((s.belowWordFloor || 0) + (s.noStage1Match || 0));
+    dom.kpiFiltered.textContent = formatNumber((s.noiseFlairFiltered || 0) + (s.belowWordFloor || 0) + (s.noStage1Match || 0));
     dom.kpiAuthors.textContent = formatNumber(s.uniqueAuthors || 0);
     dom.kpiBucketA.textContent = formatNumber(s.bucketACount || 0);
     dom.kpiBucketB.textContent = formatNumber(s.bucketBCount || 0);
@@ -602,6 +655,7 @@
       : state.posts.filter((p) => p.bucket === state.bucketFilter);
 
     dom.previewCountBadge.textContent = `${formatNumber(filtered.length)} post${filtered.length === 1 ? '' : 's'}`;
+    updateSurvivorCounts();
 
     if (filtered.length === 0) {
       dom.previewTbody.innerHTML = '<tr><td colspan="8" class="empty-cell">No surviving posts match this filter.</td></tr>';
@@ -645,6 +699,105 @@
     dom.previewTbody.appendChild(frag);
   }
 
+  function updateSurvivorCounts() {
+    const postCount = state.posts.length;
+    const batchSize = Math.max(10, Math.min(20, Number(dom.batchSizeInput.value) || 15));
+    const batchCount = postCount ? Math.ceil(postCount / batchSize) : 0;
+    dom.previewCountBadge.textContent = `${formatNumber(postCount)} posts • ${formatNumber(batchCount)} batches`;
+    dom.survivorBatchSummary.textContent =
+      `${formatNumber(postCount)} surviving posts • ${formatNumber(batchCount)} extraction batch${batchCount === 1 ? '' : 'es'} at batch size ${batchSize}`;
+  }
+
+  function renderHighSignalFlairs(flairs) {
+    dom.highSignalFlairs.innerHTML = '';
+    const uniqueFlairs = Array.isArray(flairs) ? flairs : [];
+    if (uniqueFlairs.length === 0) {
+      dom.highSignalFlairs.textContent = 'No high-signal flairs detected yet.';
+      return;
+    }
+
+    for (const flair of uniqueFlairs) {
+      const chip = document.createElement('span');
+      chip.className = 'signal-chip';
+      chip.textContent = flair;
+      dom.highSignalFlairs.appendChild(chip);
+    }
+  }
+
+  function renderRescueKeywords() {
+    dom.rescueKeywordsList.innerHTML = '';
+    if (state.rescueKeywords.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted-text';
+      empty.textContent = 'No domain-specific keywords yet. Auto-Detect will suggest 5–8.';
+      dom.rescueKeywordsList.appendChild(empty);
+      return;
+    }
+
+    state.rescueKeywords.forEach((keyword, index) => {
+      const chip = document.createElement('span');
+      chip.className = 'keyword-chip';
+      const label = document.createElement('span');
+      label.textContent = keyword;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'keyword-chip-remove';
+      remove.setAttribute('aria-label', `Remove rescue keyword ${keyword}`);
+      remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        state.rescueKeywords.splice(index, 1);
+        renderRescueKeywords();
+        applyRescueKeywordsToCurrentParse();
+      });
+      chip.append(label, remove);
+      dom.rescueKeywordsList.appendChild(chip);
+    });
+  }
+
+  function addRescueKeywordFromInput() {
+    const keyword = dom.rescueKeywordInput.value.trim();
+    if (!keyword) return;
+    state.rescueKeywords = normalizeRescueKeywords([...state.rescueKeywords, keyword]);
+    dom.rescueKeywordInput.value = '';
+    renderRescueKeywords();
+    applyRescueKeywordsToCurrentParse();
+  }
+
+  async function applyRescueKeywordsToCurrentParse() {
+    if (state.parsedArchive) {
+      try {
+        state.parsedArchive = ThreadBench.Adapters.applyRescueKeywords(state.parsedArchive, state.rescueKeywords);
+      } catch (err) {
+        logMessage(`Could not apply rescue keywords: ${err?.message || err}`, 'err');
+        return;
+      }
+      state.posts = state.parsedArchive.posts;
+      state.parseStats = state.parsedArchive.stats;
+      updateFunnelKPIs(state.parseStats);
+      updateSummaryLine(state.currentFile?.name || 'Reddit archive', state.currentFile?.size || 0, state.parseStats);
+      renderPreviewTable();
+      renderHighSignalFlairs(state.parseStats.highSignalFlairs);
+      enablePostIngestButtons(state.posts.length > 0);
+
+      if (state.activeRunId && state.activeRunRecord) {
+        state.activeRunRecord.parseStats = state.parseStats;
+        state.activeRunRecord.config = collectCurrentConfig();
+        state.activeRunRecord.pass1TotalBatches = Math.ceil(state.posts.length / state.activeRunRecord.config.batchSize);
+        try {
+          await ThreadBench.Storage.replacePosts(state.activeRunId, state.posts);
+          await ThreadBench.Storage.saveRun(state.activeRunRecord);
+        } catch (err) {
+          logMessage(`Could not save updated rescue-filter results: ${err?.message || err}`, 'err');
+        }
+      }
+    }
+    persistConfigToActiveRun();
+    updateSurvivorCounts();
+    if (!state.parsedArchive && state.posts.length > 0) {
+      dom.survivorBatchSummary.textContent += ' • Re-upload the archive to apply edited keywords to this saved run.';
+    }
+  }
+
   function updateSummaryLine(fileLabel, fileSize, stats) {
     if (!stats) {
       dom.parseSummaryLine.classList.add('hidden');
@@ -656,7 +809,8 @@
     dom.parseSummaryLine.textContent =
       `${fileLabel} (${formatBytes(fileSize)})${subPart} • ${formatNumber(surviving)} surviving posts ` +
       `from ${formatNumber(stats.uniqueAuthors || 0)} unique authors • Span: ${datePart} ` +
-      `(Below 100w floor: ${formatNumber(stats.belowWordFloor || 0)}, Off-topic filtered: ${formatNumber(stats.noStage1Match || 0)})`;
+      `(Tier floor: ${formatNumber(stats.belowWordFloor || 0)}, noise flairs: ${formatNumber(stats.noiseFlairFiltered || 0)}, ` +
+      `off-topic: ${formatNumber(stats.noStage1Match || 0)})`;
     dom.parseSummaryLine.classList.remove('hidden');
   }
 
@@ -699,6 +853,7 @@
     }
 
     state.currentFile = file;
+    state.parsedArchive = null;
     dom.btnReparse.disabled = false;
     dom.btnCancelParse.classList.remove('hidden');
     dom.parseProgressWrap.classList.remove('hidden');
@@ -733,6 +888,8 @@
         file,
         {
           bypassStage1: dom.bypassStage1Toggle.checked,
+          legacyStage1: dom.legacyStage1Toggle.checked,
+          rescueKeywords: state.rescueKeywords,
           signal: abortController.signal
         },
         (prog) => {
@@ -743,6 +900,7 @@
         }
       );
 
+      state.parsedArchive = result;
       state.posts = result.posts;
       state.parseStats = result.stats;
       state.pass1Map = new Map();
@@ -760,6 +918,7 @@
       updateFunnelKPIs(result.stats);
       updateSummaryLine(file.name, file.size, result.stats);
       renderPreviewTable();
+      renderHighSignalFlairs(result.stats.highSignalFlairs);
       dom.previewDrawer.open = true;
 
       const runId = state.activeRunId && state.activeRunRecord?.fileFingerprint === fingerprint
@@ -1063,9 +1222,9 @@
     const hasReport = Boolean(reportText && reportText.length > 0);
     const hasExtractions = state.pass1Map.size > 0;
     dom.btnCopyReport.disabled = !hasReport;
-    dom.btnDownloadTxt.disabled = !hasReport;
     dom.btnDownloadMd.disabled = !hasReport;
     dom.btnDownloadCsv.disabled = !hasExtractions;
+    dom.btnDownloadCsvParts.disabled = !hasExtractions;
   }
 
   /* ---------------- Pipeline Execution (Phase 2) ---------------- */
@@ -1101,6 +1260,11 @@
         modelChain,
         rpmLimit
       });
+
+      const detectedKeywords = Array.isArray(suggestion.rescue_keywords) ? suggestion.rescue_keywords : [];
+      state.rescueKeywords = normalizeRescueKeywords([...state.rescueKeywords, ...detectedKeywords]);
+      renderRescueKeywords();
+      await applyRescueKeywordsToCurrentParse();
 
       if (suggestion.domain_context) {
         dom.domainContextInput.value = suggestion.domain_context;
@@ -1202,6 +1366,7 @@
       const savedP2 = await ThreadBench.Storage.getExtractions(state.activeRunId, 'pass2');
       state.pass2Map = new Map(savedP2.map((r) => [r.post_id, r]));
       dom.btnDownloadCsv.disabled = state.pass1Map.size === 0;
+      dom.btnDownloadCsvParts.disabled = state.pass1Map.size === 0;
 
       // ---- PASS 1: Batched Extraction ----
       setPipelineStage('Pass 1: Extracting', 'pill-active');
@@ -1223,6 +1388,7 @@
         onBatchDone: async (info) => {
           state.pass1Map = new Map(info.resultsMap);
           dom.btnDownloadCsv.disabled = state.pass1Map.size === 0;
+          dom.btnDownloadCsvParts.disabled = state.pass1Map.size === 0;
           const pct = (info.completedCount / Math.max(1, info.totalPosts)) * 65;
           setPipelineProgress(
             pct,
@@ -1246,6 +1412,7 @@
       });
 
       dom.btnDownloadCsv.disabled = state.pass1Map.size === 0;
+      dom.btnDownloadCsvParts.disabled = state.pass1Map.size === 0;
 
       // ---- PASS 2: Elite Cohort Isolation & Deep-Dive ----
       const eliteInfo = ThreadBench.Aggregator.isolateEliteCohort(state.posts, state.pass1Map, config);
@@ -1254,16 +1421,25 @@
 
       if (eliteInfo.elitePosts.length > 0) {
         setPipelineStage('Pass 2: Elite Deep-Dive', 'pill-active');
-        const pass2Model = 'Elite Auto-Waterfall';
-        const pass2Config = { ...config, manualModelOverride: false, useEliteWaterfall: true };
+        const pass2Model = config.pass2Model || 'auto_waterfall';
+        const pass2Config = { ...config, pass2Model };
+        const priorPass2Model = state.activeRunRecord.pass2ModelUsed || 'auto_waterfall';
+        if (state.pass2Map.size > 0 && priorPass2Model !== pass2Model) {
+          logMessage(
+            `Pass 2 model changed from ${modelSelectionLabel(priorPass2Model)} to ${modelSelectionLabel(pass2Model)}; rerunning cached deep-dive results.`,
+            'warn'
+          );
+          state.pass2Map = new Map();
+        }
         const pass2TotalBatches = Math.ceil(eliteInfo.elitePosts.length / Math.min(20, config.batchSize));
         state.activeRunRecord.status = 'pass2_running';
         state.activeRunRecord.eliteCount = eliteInfo.elitePosts.length;
         state.activeRunRecord.pass2TotalBatches = pass2TotalBatches;
+        state.activeRunRecord.pass2ModelUsed = pass2Model;
         await ThreadBench.Storage.saveRun(state.activeRunRecord);
 
         logMessage(
-          `Isolated ${eliteInfo.elitePosts.length} unique Elite Cohort author(s) [${eliteInfo.cutoffDescription}]. Running Pass 2 on ${pass2Model}…`,
+          `Isolated ${eliteInfo.elitePosts.length} unique Elite Cohort author(s) [${eliteInfo.cutoffDescription}]. Running Pass 2 on ${modelSelectionLabel(pass2Model)}…`,
           'info'
         );
 
@@ -1275,6 +1451,7 @@
           apiKey,
           signal,
           onLog: logGeminiTelemetry,
+          onModelUsed: (model) => logMessage(`Pass 2 is using ${model}.`, 'info'),
           onBatchDone: async (info) => {
             const pct = 65 + (info.completedCount / Math.max(1, info.totalPosts)) * 15;
             setPipelineProgress(pct, `Pass 2 Elite Deep-Dive: ${info.completedCount}/${info.totalPosts} elite authors`);
@@ -1323,17 +1500,27 @@
 
       // ---- PASS 5: Narrative Writer ----
       setPipelineStage('Writing Report', 'pill-active');
-      const writerModel = 'Elite Auto-Waterfall';
-      const reportConfig = { ...config, upgradeWriterToNeon: true };
-      setPipelineProgress(94, `Generating narrative report via ${writerModel}…`);
-      logMessage(`Generating community meta-analysis narrative via ${writerModel}…`, 'info');
+      const writerModel = config.pass2Model || 'auto_waterfall';
+      const useWriterWaterfall = writerModel === 'auto_waterfall';
+      const reportConfig = {
+        ...config,
+        extractionModel: useWriterWaterfall ? config.extractionModel : writerModel,
+        manualModelOverride: !useWriterWaterfall,
+        upgradeWriterToNeon: useWriterWaterfall
+      };
+      setPipelineProgress(94, `Generating narrative report via ${modelSelectionLabel(writerModel)}…`);
+      logMessage(`Generating community meta-analysis narrative via ${modelSelectionLabel(writerModel)}…`, 'info');
 
       const reportOut = await ThreadBench.Reporter.generateReport({
         statsDigest: aggResult.statsDigest,
         notableQuotes: aggResult.notableQuotes,
         config: reportConfig,
         apiKey,
-        signal
+        signal,
+        onModelUsed: (model) => logMessage(`Report writer is using ${model}.`, 'info')
+      });
+      (reportOut.validationWarnings || []).forEach((warning) => {
+        logMessage(`Reddit Post Maker output check: ${warning}`, 'warn');
       });
 
       state.activeRunRecord.status = 'complete';
@@ -1458,6 +1645,7 @@
 
       state.activeRunId = runId;
       state.activeRunRecord = run;
+      state.parsedArchive = null;
       state.posts = posts;
       state.parseStats = run.parseStats || null;
       state.pass1Map = new Map(savedP1.map((r) => [r.post_id, r]));
@@ -1467,6 +1655,7 @@
       restoreConfigToUI(run.config);
       updateFunnelKPIs(run.parseStats || {});
       updateSummaryLine(run.fileName || runId, run.fileSize || 0, run.parseStats);
+      renderHighSignalFlairs(run.parseStats?.highSignalFlairs);
       renderPreviewTable();
       dom.previewDrawer.open = true;
 
@@ -1485,6 +1674,7 @@
         dom.plaintextReport.value = '';
         dom.renderedReport.innerHTML = '<div class="empty-report">Run or resume the extraction pipeline to generate the report.</div>';
         dom.btnDownloadCsv.disabled = state.pass1Map.size === 0;
+        dom.btnDownloadCsvParts.disabled = state.pass1Map.size === 0;
         const pct = posts.length > 0 ? Math.round((state.pass1Map.size / posts.length) * 65) : 0;
         setPipelineProgress(pct, `Restored ${formatNumber(posts.length)} posts (${formatNumber(state.pass1Map.size)} Pass-1 cached).`);
       }
@@ -1543,6 +1733,107 @@
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '');
     return raw || 'threadbench';
+  }
+
+  const CSV_PART_MAX_BYTES = 45 * 1000 * 1000;
+  const CSV_TOTAL_MAX_BYTES = 144 * 1000 * 1000;
+
+  function getCsvRecordRanges(csvText) {
+    const records = [];
+    let start = 0;
+    let inQuotes = false;
+
+    for (let i = 0; i < csvText.length; i++) {
+      if (csvText[i] === '"') {
+        if (inQuotes && csvText[i + 1] === '"') {
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (!inQuotes && (csvText[i] === '\r' || csvText[i] === '\n')) {
+        let end = i + 1;
+        if (csvText[i] === '\r' && csvText[i + 1] === '\n') {
+          end++;
+          i++;
+        }
+        records.push([start, end]);
+        start = end;
+      }
+    }
+
+    if (inQuotes) {
+      throw new Error('Cannot split the checkpoint CSV because it contains an unterminated quoted field.');
+    }
+    if (start < csvText.length) records.push([start, csvText.length]);
+    return records;
+  }
+
+  function splitCsvIntoParts(csvText) {
+    const records = getCsvRecordRanges(csvText);
+    if (records.length === 0) return [];
+
+    const header = `\uFEFF${csvText.slice(records[0][0], records[0][1])}`;
+    const headerBytes = new Blob([header]).size;
+
+    const parts = [];
+    let content = header;
+    let contentBytes = headerBytes;
+    let hasRows = false;
+
+    for (let i = 1; i < records.length; i++) {
+      const [start, end] = records[i];
+      const row = csvText.slice(start, end);
+      const rowBytes = new Blob([row]).size;
+
+      if (rowBytes + headerBytes > CSV_PART_MAX_BYTES) {
+        throw new Error('A single CSV record is larger than the 45 MB maximum and cannot be split safely.');
+      }
+
+      if (hasRows && contentBytes + rowBytes > CSV_PART_MAX_BYTES) {
+        parts.push(content);
+        content = header;
+        contentBytes = headerBytes;
+        hasRows = false;
+      }
+
+      content += row;
+      contentBytes += rowBytes;
+      hasRows = true;
+    }
+
+    if (hasRows || parts.length === 0) parts.push(content);
+    if (parts.length > 3) {
+      throw new Error('This CSV needs more than three parts at the 45 MB maximum, exceeding the three-file ChatGPT Free limit.');
+    }
+    return parts;
+  }
+
+  async function buildCheckpointCsv() {
+    const [savedP1, savedP2] = state.activeRunId
+      ? await Promise.all([
+        ThreadBench.Storage.getExtractions(state.activeRunId, 'pass1'),
+        ThreadBench.Storage.getExtractions(state.activeRunId, 'pass2')
+      ])
+      : [Array.from(state.pass1Map.values()), Array.from(state.pass2Map.values())];
+    const pass1Map = new Map(savedP1.map((record) => [record.post_id, record]));
+    const pass2Map = new Map(savedP2.map((record) => [record.post_id, record]));
+    if (pass1Map.size === 0) return null;
+
+    const config = collectCurrentConfig();
+    return ThreadBench.Aggregator.buildCsvExport({
+      posts: state.posts,
+      pass1Map,
+      pass2Map,
+      eliteAuthorSet: state.eliteInfo?.eliteAuthorSet || new Set(),
+      config,
+      checkpointMetadata: {
+        fileName: state.activeRunRecord?.fileName || state.currentFile?.name || 'reddit_archive.jsonl',
+        fileSize: state.activeRunRecord?.fileSize || state.currentFile?.size || 0,
+        parseStats: state.parseStats || {},
+        config,
+        eliteCount: state.eliteInfo?.elitePosts?.length || state.activeRunRecord?.eliteCount || 0
+      }
+    });
   }
 
   async function importCheckpointCsv(file) {
@@ -1608,8 +1899,8 @@
     dom.fileFormatPill.className = 'pill pill-ok';
     dom.eliteMatchCount.textContent = formatNumber(state.eliteInfo.elitePosts.length);
     dom.btnDownloadCsv.disabled = pass1Map.size === 0;
+    dom.btnDownloadCsvParts.disabled = pass1Map.size === 0;
     dom.btnCopyReport.disabled = true;
-    dom.btnDownloadTxt.disabled = true;
     dom.btnDownloadMd.disabled = true;
     dom.plaintextReport.value = '';
     dom.renderedReport.innerHTML = '<div class="empty-report">Checkpoint imported. Run the pipeline to regenerate the report.</div>';
@@ -1647,14 +1938,11 @@
         dom.btnCopyReport.textContent = 'Copied!';
         setTimeout(() => { dom.btnCopyReport.textContent = orig; }, 1500);
       } catch (_err) {
+        dom.plaintextReport.value = state.finalReportText;
         dom.plaintextReport.select();
+        dom.plaintextReport.setSelectionRange(0, state.finalReportText.length);
         document.execCommand('copy');
       }
-    });
-
-    dom.btnDownloadTxt.addEventListener('click', () => {
-      if (!state.finalReportText) return;
-      triggerDownload(`${getExportSlug()}_meta_analysis.txt`, state.finalReportText, 'text/plain;charset=utf-8');
     });
 
     dom.btnDownloadMd.addEventListener('click', () => {
@@ -1664,34 +1952,45 @@
 
     dom.btnDownloadCsv.addEventListener('click', async () => {
       try {
-        const [savedP1, savedP2] = state.activeRunId
-          ? await Promise.all([
-            ThreadBench.Storage.getExtractions(state.activeRunId, 'pass1'),
-            ThreadBench.Storage.getExtractions(state.activeRunId, 'pass2')
-          ])
-          : [Array.from(state.pass1Map.values()), Array.from(state.pass2Map.values())];
-        const pass1Map = new Map(savedP1.map((record) => [record.post_id, record]));
-        const pass2Map = new Map(savedP2.map((record) => [record.post_id, record]));
-        if (pass1Map.size === 0) return;
-
-        const config = collectCurrentConfig();
-        const csv = ThreadBench.Aggregator.buildCsvExport({
-          posts: state.posts,
-          pass1Map,
-          pass2Map,
-          eliteAuthorSet: state.eliteInfo?.eliteAuthorSet || new Set(),
-          config,
-          checkpointMetadata: {
-            fileName: state.activeRunRecord?.fileName || state.currentFile?.name || 'reddit_archive.jsonl',
-            fileSize: state.activeRunRecord?.fileSize || state.currentFile?.size || 0,
-            parseStats: state.parseStats || {},
-            config,
-            eliteCount: state.eliteInfo?.elitePosts?.length || state.activeRunRecord?.eliteCount || 0
-          }
-        });
-        triggerDownload(`${getExportSlug()}_dataset.csv`, '\uFEFF' + csv, 'text/csv;charset=utf-8');
+        const csv = await buildCheckpointCsv();
+        if (csv) triggerDownload(`${getExportSlug()}_dataset.csv`, '\uFEFF' + csv, 'text/csv;charset=utf-8');
       } catch (err) {
         logMessage(`Checkpoint CSV export failed: ${err?.message || err}`, 'err');
+      }
+    });
+
+    dom.btnDownloadCsvParts.addEventListener('click', async () => {
+      try {
+        const csv = await buildCheckpointCsv();
+        if (!csv) return;
+
+        const csvWithBom = `\uFEFF${csv}`;
+        const totalBytes = new Blob([csvWithBom]).size;
+        if (totalBytes > CSV_TOTAL_MAX_BYTES) {
+          const sizeMb = (totalBytes / (1000 * 1000)).toFixed(1);
+          const warning = `This CSV is ${sizeMb} MB and will not work with ChatGPT Free's three-file, 45 MB-per-file limit. No split files were downloaded. Use Download Checkpoint CSV to download the complete file instead.`;
+          logMessage(warning, 'warn');
+          window.alert(warning);
+          return;
+        }
+
+        let parts;
+        try {
+          parts = splitCsvIntoParts(csv);
+        } catch (err) {
+          const warning = `${err?.message || err} No split files were downloaded. Use Download Checkpoint CSV to save the complete file instead.`;
+          logMessage(warning, 'warn');
+          window.alert(warning);
+          return;
+        }
+
+        const slug = getExportSlug();
+        parts.forEach((part, index) => {
+          const suffix = parts.length > 1 ? `_part_${index + 1}_of_${parts.length}` : '_for_chatgpt';
+          triggerDownload(`${slug}_dataset${suffix}.csv`, part, 'text/csv;charset=utf-8');
+        });
+      } catch (err) {
+        logMessage(`ChatGPT CSV export failed: ${err?.message || err}`, 'err');
       }
     });
 
@@ -1735,7 +2034,42 @@
 
   /* ---------------- Bootstrap ---------------- */
 
+  function initPageNavigation() {
+    const tabs = Array.from(document.querySelectorAll('[data-page-tab]'));
+    const panels = Array.from(document.querySelectorAll('[data-page-panel]'));
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.getAttribute('data-page-tab');
+        tabs.forEach((pageTab) => {
+          const active = pageTab === tab;
+          pageTab.classList.toggle('active', active);
+          pageTab.setAttribute('aria-selected', String(active));
+        });
+        panels.forEach((panel) => {
+          const active = panel.getAttribute('data-page-panel') === target;
+          panel.hidden = !active;
+          panel.classList.toggle('active', active);
+        });
+      });
+    });
+  }
+
+  function initExamples() {
+    const renderMarkdown = ThreadBench.Reporter.renderMarkdownToHtml;
+    [
+      ['example-chess-source', 'example-chess-content'],
+      ['example-duolingo-source', 'example-duolingo-content']
+    ].forEach(([sourceId, targetId]) => {
+      const source = document.getElementById(sourceId);
+      const target = document.getElementById(targetId);
+      target.innerHTML = renderMarkdown(source.textContent);
+    });
+  }
+
   async function init() {
+    initPageNavigation();
+    initExamples();
     cacheDom();
     initTheme();
     initApiControls();

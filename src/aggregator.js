@@ -388,6 +388,7 @@
     const repeatAuthors = Array.from(progressByAuthor.entries()).filter(([, list]) => list.length >= 2);
     const repeatAuthorSet = new Set(repeatAuthors.map(([a]) => a));
     const repeatReports = validProgress.filter((r) => repeatAuthorSet.has(r.author));
+    const latestAuthorReports = Array.from(progressByAuthor.values()).map((list) => list[list.length - 1]);
 
     // Date range across valid reports
     const allValidDates = [...validProgress, ...validStalls].map((r) => r.created_utc).filter((t) => t > 0);
@@ -413,7 +414,7 @@
     }
 
     // 1. Overall Sentiment
-    const allSentiments = validProgress.map((r) => r.sentiment).filter((s) => s !== null);
+    const allSentiments = latestAuthorReports.map((r) => r.sentiment).filter((s) => s !== null);
     const scoreDist = {};
     for (let s = 1; s <= 10; s++) scoreDist[s] = 0;
     for (const s of allSentiments) {
@@ -433,7 +434,7 @@
 
     // 2. Cross-sectional vs Repeat-Author Sentiment across Tiers (Survivor Bias)
     const tierBreakdown = tierSpec.tiers.map((tier) => {
-      const inTier = validProgress.filter((r) => r.tierIndex === tier.index);
+      const inTier = latestAuthorReports.filter((r) => r.tierIndex === tier.index);
       const sentAll = inTier.map((r) => r.sentiment).filter((s) => s !== null);
       const inTierRepeat = inTier.filter((r) => repeatAuthorSet.has(r.author));
       const sentRepeat = inTierRepeat.map((r) => r.sentiment).filter((s) => s !== null);
@@ -551,7 +552,6 @@
     });
 
     // 4. Method & Supplemental Tool Comparison (Unique Authors, latest report)
-    const latestAuthorReports = Array.from(progressByAuthor.values()).map((list) => list[list.length - 1]);
     const purists = latestAuthorReports.filter((r) => r.primary_method && r.supplemental_tools.length === 0);
     const supplemented = latestAuthorReports.filter((r) => r.primary_method && r.supplemental_tools.length > 0);
 
@@ -779,7 +779,7 @@
     };
 
     // 8. Cheeky Side Observation: Upvotes vs Sentiment
-    const upvotePairs = validProgress.filter((r) => r.sentiment !== null && r.upvotes >= 0);
+    const upvotePairs = latestAuthorReports.filter((r) => r.sentiment !== null && r.upvotes >= 0);
     const logUpReg = linearRegression(
       upvotePairs.map((r) => r.sentiment),
       upvotePairs.map((r) => Math.log(r.upvotes + 1))
@@ -865,6 +865,16 @@
       overall_sentiment: overallSentiment,
       tier_breakdown: tierBreakdown,
       survivor_bias: survivorBias,
+      primary_progression: {
+        label: primaryDef?.description || '',
+        unit: primaryDef?.unit || null,
+        top_milestone_bucket: tierBreakdown.length > 1
+          ? tierBreakdown[tierBreakdown.length - 1].tier_label
+          : null,
+        top_milestone_authors: tierBreakdown.length > 1
+          ? tierBreakdown[tierBreakdown.length - 1].n_unique_authors
+          : null
+      },
       reason_shifts_by_tier: reasonShiftsByTier,
       method_comparison: methodComparison,
       timelines_and_pace: timelinesAndPace,

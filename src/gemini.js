@@ -76,6 +76,13 @@
     const manualOverride = Boolean(config.manualModelOverride);
     const selected = config.extractionModel || 'auto_waterfall';
 
+    if (role === 'elite' && config.pass2Model) {
+      if (config.pass2Model === 'auto_waterfall' || config.pass2Model === 'gemini-4-neon') {
+        return ELITE_WRITER_WATERFALL.slice();
+      }
+      return [config.pass2Model];
+    }
+
     if (role === 'elite' || role === 'writer') {
       if (config.useEliteWaterfall !== false && !manualOverride) {
         return ELITE_WRITER_WATERFALL.slice();
@@ -527,6 +534,11 @@
           type: 'STRING',
           description: 'Comma-separated clean round milestone breakpoints matching recommended_primary_metric, e.g. "1000, 1200, 1400, 1500" or "480, 420, 360"'
         },
+        rescue_keywords: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+          description: '5 to 8 short, domain-specific milestone terms or units likely to appear in successful post titles, not generic words (e.g. ["hours", "level", "roadmap"]).'
+        },
         elite_cutoff: {
           type: 'OBJECT',
           properties: {
@@ -555,6 +567,7 @@
         'domain_context',
         'recommended_primary_metric',
         'recommended_tier_breakpoints',
+        'rescue_keywords',
         'elite_cutoff',
         'metrics'
       ]
@@ -565,6 +578,7 @@
       'Given up to 50 sample posts, infer the domain and 3 to 6 concrete, consistently extractable custom metrics.',
       'CRITICAL: Strongly prefer a CUMULATIVE OUTCOME or MILESTONE metric (such as end_elo, target_rating, total_hours, mile_seconds, weight_lost, current_1rm) over daily/weekly input habits (like daily_study_minutes or weekly_runs) when selecting recommended_primary_metric and elite_cutoff.',
       'Generate clean, round, realistic recommended_tier_breakpoints that match that cumulative outcome metric.',
+      'Return 5 to 8 short, domain-specific milestone terms or units that commonly appear in successful milestone post titles as rescue_keywords. Prefer specific units, ranks, levels, named milestones, or domain terms; avoid generic words.',
       'Use clean snake_case names. Do NOT duplicate universal fields (sentiment, duration_days, primary_method, supplemental_tools).'
     ].join(' ');
 
@@ -597,9 +611,13 @@
       post_id: { type: 'STRING' },
       is_valid_progress_report: {
         type: 'BOOLEAN',
-        description: 'True if post describes real personal progress, retrospective, milestone, OR personal stall/burnout/plateau experience; false for pure memes, off-topic questions, or spam.'
+        description: 'True only when the author describes their own personal progress with at least one concrete milestone, metric, or timeline, or explicitly describes a personal plateau/stall/burnout/recovery. False for general encouragement, advice, questions, resource lists, discussion/debate threads, rants/feature requests, memes, or posts without a personal milestone, metric, timeline, or plateau.'
       },
-      rejection_reason: { type: 'STRING', nullable: true },
+      rejection_reason: {
+        type: 'STRING',
+        nullable: true,
+        enum: ['general_question', 'resource_list', 'discussion_or_debate', 'rant_or_feature_request', 'other_non_report']
+      },
       primary_method: {
         type: 'STRING',
         nullable: true,
@@ -659,6 +677,7 @@
     const requiredFields = [
       'post_id',
       'is_valid_progress_report',
+      'rejection_reason',
       'primary_method',
       'supplemental_tools',
       'duration_days',
@@ -681,7 +700,9 @@
         metricProps[m.name] = {
           type: schemaType,
           nullable: true,
-          description: m.description || `${m.name} (${m.direction || 'neutral'})`
+          description: String(m.name).trim().toLowerCase() === 'speaking_hours'
+            ? 'Number of personal speaking hours reported. Leave null if the author only says they have not started speaking yet; use 0 only for an explicit milestone such as "0 hours speaking at 1,000 hours".'
+            : (m.description || `${m.name} (${m.direction || 'neutral'})`)
         };
         metricReq.push(m.name);
       }
@@ -901,7 +922,7 @@
         return [{
           post_id: items[0].post_id,
           is_valid_progress_report: false,
-          rejection_reason: `gemini_parse_error: ${err.message}`
+          rejection_reason: 'other_non_report'
         }];
       }
       throw err;
@@ -942,6 +963,9 @@
       'Rules:',
       '- Never invent metrics or numbers not stated or clearly implied by the author.',
       '- Convert reported duration (months*30.4, years*365, weeks*7) into duration_days; use null if no duration is stated.',
+      '- Set is_valid_progress_report=true only for a personal report containing at least one concrete milestone, metric, timeline, or an explicit personal plateau/stall/burnout/recovery. Reject general encouragement, advice, questions, resource lists, debate/discussion, and rants/feature requests.',
+      '- For rejected reports, set rejection_reason only to general_question, resource_list, discussion_or_debate, rant_or_feature_request, or other_non_report.',
+      '- When extracting speaking_hours, leave it null if the user merely says they have not started speaking or do not yet have speaking experience. Extract 0 only when the zero is an explicit personal milestone framed with a timeline or comparison (for example, "0 hours speaking at 1,000 hours").',
       '- sentiment_1_to_10 reflects how the author feels about their own progress (1=discouraged/quitting, 5=mixed/neutral, 7-8=positive with caveats, 9-10=euphoric).',
       '- For Bucket B ("stall") posts, mark is_valid_progress_report=true if it is a genuine personal stall/burnout/plateau/recovery account.',
       '- Keep reason tags concise (2-5 words each) so similar themes aggregate cleanly.',
