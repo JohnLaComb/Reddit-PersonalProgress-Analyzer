@@ -6,6 +6,12 @@ A browser-based tool that turns a Reddit post archive into a readable summary of
 
 Subreddits are full of thousands of personal progress reports, but keyword search misses context and reading every post manually takes forever. ThreadBench lets you scan an entire archive for any hobby or goal (chess, running, language learning, fitness, programming, etc.), uses AI to read the posts, and does all the math locally so the numbers stay accurate.
 
+## Example Reports
+
+See what ThreadBench produces on real subreddit archives:
+- [r/chess Progress & Stall Report (2022–2026)](./examples/chess_report.md) — 3,690 validated reports from 236,519 posts
+- [r/duolingo Progress & Stall Report (2023–2026)](./examples/duolingo_report.md) — 3,354 validated reports from 184,077 posts
+
 ## How The Engine Works
 
 1. **Reads the file in your browser (`src/adapters.js`):** Streams an unzipped Reddit `.jsonl` file without freezing your tab. It skips bots, deleted posts, and memes, keeping real progress and burnout posts based on word count and keywords. *(If your download ends in `.zst`, unzip it first with 7-Zip or `zstd -d`.)*
