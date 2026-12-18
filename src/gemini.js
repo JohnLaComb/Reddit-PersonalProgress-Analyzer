@@ -13,7 +13,7 @@
   const RECOVERY_STABILITY_MS = 2 * 60 * 1000;
 
   const BULK_WATERFALL = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'];
-  const ELITE_WRITER_WATERFALL = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'];
+  const ELITE_WRITER_WATERFALL = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
   let lastDispatchMs = 0;
   let outageRecovery = {
@@ -77,7 +77,9 @@
     const selected = config.extractionModel || 'auto_waterfall';
 
     if (role === 'elite' && config.pass2Model) {
-      if (config.pass2Model === 'auto_waterfall' || config.pass2Model === 'gemini-4-neon') {
+      if (config.pass2Model === 'auto_waterfall' ||
+          config.pass2Model === 'gemini-4-neon' ||
+          config.pass2Model === 'gemini-4-hydrogen') {
         return ELITE_WRITER_WATERFALL.slice();
       }
       return [config.pass2Model];
@@ -88,6 +90,7 @@
         return ELITE_WRITER_WATERFALL.slice();
       }
       if (manualOverride && selected !== 'auto_waterfall') {
+        if (selected === 'gemini-4-hydrogen') return ELITE_WRITER_WATERFALL.slice();
         if (selected === 'gemini-4-neon') return ELITE_WRITER_WATERFALL.slice();
         return [selected];
       }

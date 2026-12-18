@@ -75,6 +75,10 @@ code {
   display: none !important;
 }
 
+.mobile-only {
+  display: none;
+}
+
 .mt-sm {
   margin-top: 12px;
 }
@@ -101,11 +105,11 @@ code {
 .topbar-inner {
   max-width: 1180px;
   margin: 0 auto;
-  padding: 12px 20px;
+  padding: 10px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -1420,24 +1424,94 @@ textarea:focus {
 }
 
 @media (max-width: 680px) {
+  .desktop-only {
+    display: none;
+  }
+  .mobile-only {
+    display: block;
+  }
   .topbar-inner {
-    gap: 10px;
+    gap: 8px;
+    padding: 6px 12px;
+  }
+  .brand {
+    gap: 8px;
+  }
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+  }
+  .brand-title {
+    font-size: 17px;
   }
   .page-nav {
     order: 3;
     flex: 1 1 100%;
     justify-content: center;
   }
+  .page-tab {
+    flex: 1;
+    min-height: 40px;
+    padding: 8px 10px;
+  }
   .topbar-actions {
     margin-left: auto;
   }
-  .example-grid {
+  .topbar-actions .btn {
+    min-width: 40px;
+    padding: 7px;
+  }
+  .container {
+    gap: 14px;
+    padding: 18px 12px 40px;
+  }
+  .card {
+    padding: 16px 14px;
+  }
+  .card-header {
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .card-header h2 {
+    font-size: 16px;
+  }
+  .btn {
+    min-height: 40px;
+  }
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  .input-group input {
+    min-width: 0;
+  }
+  .adapter-controls.reddit-controls {
     grid-template-columns: 1fr;
+  }
+  .example-grid {
+    display: flex;
+    width: calc(100% + 16px);
+    margin-right: -16px;
+    gap: 12px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
   }
   #page-examples .example-card,
   #page-examples .example-card + .example-card {
-    padding: 0;
-    border-left: 0;
+    flex: 0 0 100%;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow);
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
   }
   .grid-2,
   .grid-3 {
@@ -1451,5 +1525,74 @@ textarea:focus {
   }
   .custom-rule-box {
     grid-template-columns: 1fr;
+  }
+  .metric-row {
+    grid-template-columns: 18px minmax(0, 1.2fr) minmax(42px, 0.7fr) minmax(0, 1.2fr) minmax(0, 1.5fr) 24px;
+    gap: 4px;
+    padding: 6px;
+  }
+  .metric-row > * {
+    min-width: 0;
+  }
+  .metric-row > input[type="text"],
+  .metric-row > select {
+    padding-right: 3px;
+    padding-left: 3px;
+  }
+  .metric-row .primary-radio-cell input {
+    width: 14px;
+    height: 14px;
+  }
+  .metric-row > .btn {
+    min-width: 0;
+    padding-right: 2px;
+    padding-left: 2px;
+  }
+  .export-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .export-actions > .btn {
+    width: 100%;
+    min-width: 0;
+    text-align: center;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .export-actions #btn-import-csv {
+    grid-column: 1 / -1;
+    width: calc(50% - 4px);
+    justify-self: center;
+  }
+  .report-body {
+    padding: 20px 16px;
+  }
+  .report-body table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .output-tabs {
+    overflow-x: auto;
+  }
+  .tab-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .modal-backdrop {
+    padding: 12px;
+  }
+  .modal-card {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 16px;
+  }
+  .modal-footer,
+  .run-item-actions {
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }

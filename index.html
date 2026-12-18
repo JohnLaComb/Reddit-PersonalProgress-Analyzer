@@ -18,10 +18,7 @@
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">TB</div>
-        <div>
-          <h1 class="brand-title">ThreadBench</h1>
-          <p class="brand-subtitle">Domain-Agnostic Reddit Progression Meta-Analyzer</p>
-        </div>
+        <h1 class="brand-title">ThreadBench</h1>
       </div>
 
       <nav class="page-nav" role="tablist" aria-label="Main pages">
@@ -31,12 +28,6 @@
       </nav>
 
       <div class="topbar-actions">
-        <span class="pill pill-privacy" title="Runs entirely in your browser. API key stays in sessionStorage only.">
-          100% Client-Side • Zero Backend
-        </span>
-        <button id="btn-open-runs" type="button" class="btn btn-secondary">
-          Resume Previous Run <span id="saved-runs-badge" class="badge">0</span>
-        </button>
         <button id="btn-theme-toggle" type="button" class="btn btn-icon" title="Toggle Dark/Light Theme" aria-label="Toggle theme">
           <span id="theme-icon">☀️</span>
         </button>
@@ -99,12 +90,11 @@
             <label for="pass2-model-select">Pass 2 &amp; Report Model</label>
             <select id="pass2-model-select">
               <option value="auto_waterfall" selected>Auto-Waterfall (Recommended)</option>
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Hydrogen)</option>
               <option value="gemini-3.8-flash">gemini-3.8-flash</option>
               <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
               <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
             </select>
-            <span class="label-note">Independent of Pass 1. This model runs Pass 2 and writes the final report; Auto-Waterfall starts with Hydrogen.</span>
+            <span class="label-note">Independent of Pass 1. This model runs Pass 2 and writes the final report; Auto-Waterfall starts with gemini-3.8-flash.</span>
           </div>
         </div>
       </div>
@@ -134,15 +124,29 @@
       </div>
 
       <div class="helper-callout mt-sm">
-        <strong>How to extract Arctic Shift <code>.zst</code> archives locally first:</strong>
-        <ul>
-          <li>
-            <strong>CLI (macOS/Linux/Windows):</strong> Run <code>zstd -d subreddit_posts.jsonl.zst</code> to unpack the raw <code>.jsonl</code> file.
-          </li>
-          <li>
-            <strong>Windows GUI:</strong> Right-click the <code>.zst</code> download and extract with <strong>7-Zip ZS</strong> or <strong>PeaZip</strong>, then drop the resulting <code>.jsonl</code> above.
-          </li>
-        </ul>
+        <div class="desktop-only">
+          <strong>How to extract Arctic Shift <code>.zst</code> archives locally first:</strong>
+          <ul>
+            <li>
+              <strong>CLI (macOS/Linux/Windows):</strong> Run <code>zstd -d subreddit_posts.jsonl.zst</code> to unpack the raw <code>.jsonl</code> file.
+            </li>
+            <li>
+              <strong>Windows GUI:</strong> Right-click the <code>.zst</code> download and extract with <strong>7-Zip ZS</strong> or <strong>PeaZip</strong>, then drop the resulting <code>.jsonl</code> above.
+            </li>
+          </ul>
+        </div>
+        <div class="mobile-only">
+          <strong>How to open Arctic Shift <code>.zst</code> archives on mobile:</strong>
+          <ul>
+            <li>
+              <strong>iPhone or iPad:</strong> Save the download to Files, then use an archive app that specifically supports Zstandard (<code>.zst</code>) to extract the <code>.jsonl</code> file back to Files.
+            </li>
+            <li>
+              <strong>Android:</strong> Find the download in Files or Downloads and use an archive app that supports Zstandard to extract the <code>.jsonl</code> file.
+            </li>
+            <li>Return here, tap <strong>Choose .jsonl File</strong>, and select the extracted file. Large archives may exceed a phone's available storage or memory; use a smaller archive or a computer if extraction fails.</li>
+          </ul>
+        </div>
       </div>
 
       <div class="adapter-controls reddit-controls mt-md">
@@ -268,7 +272,6 @@
           <button id="btn-auto-detect" type="button" class="btn btn-secondary btn-sm" disabled title="Samples up to 50 candidate posts and asks Gemini to propose domain metrics">
             ✨ Auto-Detect Domain Metrics
           </button>
-          <button id="btn-add-metric" type="button" class="btn btn-primary btn-sm">+ Add Metric</button>
         </div>
       </div>
 
@@ -312,9 +315,7 @@
       </div>
 
       <div class="preset-bar mt-sm">
-        <span class="muted-text">Quick schema presets (optional):</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-preset="chess">r/chess Preset</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-preset="fitness">r/C25K Running Preset</button>
+        <button id="btn-add-metric" type="button" class="btn btn-primary btn-sm">+ Add Metric</button>
         <button type="button" class="btn btn-ghost btn-xs" data-preset="clear">Clear All</button>
       </div>
 
@@ -440,7 +441,7 @@
           <span class="step-tag">Step 5</span>
           <h2 id="heading-output">Meta-Analysis Report &amp; Exports</h2>
         </div>
-        <div class="header-actions">
+        <div class="header-actions export-actions">
           <button id="btn-copy-report" type="button" class="btn btn-secondary btn-sm" disabled>Copy Markdown</button>
           <button id="btn-download-md" type="button" class="btn btn-primary btn-sm" disabled>Download Markdown (.md)</button>
           <button id="btn-download-csv" type="button" class="btn btn-secondary btn-sm" disabled>Download Checkpoint CSV</button>
@@ -600,9 +601,9 @@
     <section class="card tutorial-intro">
       <span class="step-tag">Example reports</span>
       <h2>See what a finished analysis can look like</h2>
-      <p class="muted-text">These long-form examples show how extracted Reddit reports can become a readable, evidence-based post. Scroll down each column to read the full report.</p>
+      <p class="muted-text">These long-form examples show how extracted Reddit reports can become a readable, evidence-based post. On phones, swipe right to switch from Chess to Duolingo. Scroll down to read each report.</p>
     </section>
-    <div class="example-grid">
+    <div class="example-grid" role="region" aria-label="Example reports; swipe horizontally on phones" tabindex="0">
       <article class="card example-card" aria-labelledby="example-chess-title">
         <h2 id="example-chess-title">Chess — r/chess</h2>
         <div id="example-chess-content" class="example-report"></div>

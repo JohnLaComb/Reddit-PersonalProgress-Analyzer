@@ -150,8 +150,6 @@
   function cacheDom() {
     dom.btnThemeToggle = $('btn-theme-toggle');
     dom.themeIcon = $('theme-icon');
-    dom.btnOpenRuns = $('btn-open-runs');
-    dom.savedRunsBadge = $('saved-runs-badge');
 
     dom.apiKeyInput = $('api-key-input');
     dom.btnToggleKey = $('btn-toggle-key');
@@ -532,7 +530,9 @@
       },
       extractionModel: dom.modelSelect.value || 'auto_waterfall',
       manualModelOverride: Boolean(dom.modelSelect.value && dom.modelSelect.value !== 'auto_waterfall'),
-      pass2Model: dom.pass2ModelSelect.value || 'auto_waterfall',
+      pass2Model: dom.pass2ModelSelect.value === 'gemini-4-hydrogen'
+        ? 'auto_waterfall'
+        : (dom.pass2ModelSelect.value || 'auto_waterfall'),
       batchSize: Math.max(10, Math.min(20, Number(dom.batchSizeInput.value) || 15)),
       rpmLimit: Math.max(1, Math.min(120, Number(dom.rpmLimitInput.value) || 15)),
       reportStyle: dom.reportStyleSelect.value || 'reddit_post_maker',
@@ -561,7 +561,9 @@
       dom.modelSelect.value = cfg.extractionModel === 'gemini-4-neon' ? 'auto_waterfall' : cfg.extractionModel;
       if (!dom.modelSelect.value) dom.modelSelect.value = 'auto_waterfall';
     }
-    dom.pass2ModelSelect.value = cfg.pass2Model || 'auto_waterfall';
+    dom.pass2ModelSelect.value = cfg.pass2Model === 'gemini-4-hydrogen'
+      ? 'auto_waterfall'
+      : (cfg.pass2Model || 'auto_waterfall');
     if (!dom.pass2ModelSelect.value) dom.pass2ModelSelect.value = 'auto_waterfall';
     const styleExists = Array.from(dom.reportStyleSelect.options).some((option) => option.value === cfg.reportStyle);
     const reportStyle = cfg.reportStyle === 'reddit_overview' ? 'reddit_post_maker' : cfg.reportStyle;
@@ -830,17 +832,6 @@
     }, 300);
   }
 
-  async function refreshSavedRunsBadge() {
-    try {
-      const runs = await ThreadBench.Storage.listRuns();
-      dom.savedRunsBadge.textContent = String(runs.length);
-      return runs;
-    } catch (_err) {
-      dom.savedRunsBadge.textContent = '0';
-      return [];
-    }
-  }
-
   function enablePostIngestButtons(hasPosts) {
     dom.btnAutoDetect.disabled = !hasPosts || state.pipelineRunning;
     dom.btnRunPipeline.disabled = !hasPosts || state.pipelineRunning;
@@ -949,7 +940,6 @@
 
       state.activeRunId = runId;
       state.activeRunRecord = runRecord;
-      await refreshSavedRunsBadge();
 
       dom.parseProgressLabel.textContent = `Completed streaming ${file.name}`;
       dom.fileFormatPill.className = 'pill pill-ok';
@@ -1527,7 +1517,6 @@
       state.activeRunRecord.statsDigest = aggResult.statsDigest;
       state.activeRunRecord.finalReport = reportOut.reportText;
       await ThreadBench.Storage.saveRun(state.activeRunRecord);
-      await refreshSavedRunsBadge();
 
       renderOutputs({
         reportText: reportOut.reportText,
@@ -1562,7 +1551,6 @@
       state.pipelineAbortController = null;
       dom.btnPausePipeline.disabled = true;
       enablePostIngestButtons(state.posts.length > 0);
-      await refreshSavedRunsBadge();
     }
   }
 
@@ -1574,7 +1562,6 @@
 
     try {
       const runs = await ThreadBench.Storage.listRuns();
-      dom.savedRunsBadge.textContent = String(runs.length);
 
       if (runs.length === 0) {
         dom.runsList.innerHTML = '<div class="summary-line">No saved runs in IndexedDB yet. Upload a Reddit .jsonl archive to create a checkpoint automatically.</div>';
@@ -1693,7 +1680,6 @@
   }
 
   function initRunsModal() {
-    dom.btnOpenRuns.addEventListener('click', openRunsModal);
     dom.btnResumeLatest.addEventListener('click', openRunsModal);
     dom.btnCloseRuns.addEventListener('click', closeRunsModal);
     dom.btnCloseRunsFooter.addEventListener('click', closeRunsModal);
@@ -1706,7 +1692,6 @@
       await ThreadBench.Storage.clearAll();
       state.activeRunId = null;
       state.activeRunRecord = null;
-      await refreshSavedRunsBadge();
       openRunsModal();
       logMessage('Cleared all saved runs from IndexedDB.', 'warn');
     });
@@ -1908,7 +1893,6 @@
     enablePostIngestButtons(checkpoint.posts.length > 0);
     setPipelineProgress(0, 'Checkpoint imported — click Run to continue the analysis.');
     setPipelineStage('Checkpoint Imported', 'pill-ok');
-    await refreshSavedRunsBadge();
     logMessage(
       `Imported checkpoint CSV with ${checkpoint.posts.length.toLocaleString()} posts, ` +
       `${pass1Map.size.toLocaleString()} Pass-1 records, and ${pass2Map.size.toLocaleString()} Pass-2 records. Click Run to continue.`,
@@ -2079,7 +2063,6 @@
     initOutputAndExports();
     initPipelineButtons();
 
-    await refreshSavedRunsBadge();
     logMessage('ThreadBench initialized (Reddit-only pipeline ready). Upload mock-data/sample_chess_reddit.jsonl or mock-data/sample_fitness_reddit.jsonl to run end-to-end.', 'info');
   }
 
